@@ -160,7 +160,7 @@ production without running a second process.
 | `GEMINI_MODEL` | no | Defaults to `gemini-flash-lite-latest` (cheapest; see cost section). |
 | `GEMINI_FALLBACK_MODEL` | no | Defaults to `gemini-flash-latest`. Used when the primary is busy, out of quota, or refuses the request. |
 | `TEACHER_PASSCODE` | no | Unlocks teacher mode. Unset means teacher mode is unreachable. |
-| `VITE_GOOGLE_CLIENT_ID` | no | Google sign-in. Public by design; unset hides the button behind a "needs configuring" state. |
+| `VITE_GOOGLE_CLIENT_ID` | no | Google sign-in. Public by design; the button appears only once this is set. |
 | `VITE_MS_CLIENT_ID` | no | Microsoft sign-in. Same. |
 
 ### On keeping models current

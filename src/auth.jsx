@@ -8,7 +8,7 @@
 // nothing here can widen what a request is allowed to read.
 //
 // Google and Microsoft are real sign-ins. Both need a (public) client id from
-// their console; without one the button says so instead of pretending. Email
+// their console; without one that button is left out. Email
 // is deliberately a demo stub: a real email login needs a mail sender to post
 // the magic link, which is a paid service this project does not have.
 //
@@ -108,7 +108,6 @@ function GoogleButton({ onSignIn, dark }) {
   const box = useRef(null);
 
   useEffect(() => {
-    if (!GOOGLE_CLIENT_ID) return;
     let gone = false;
     loadGsi().then(() => {
       if (gone || !box.current || !window.google) return;
@@ -129,7 +128,6 @@ function GoogleButton({ onSignIn, dark }) {
     return () => { gone = true; };
   }, [dark, onSignIn]);
 
-  if (!GOOGLE_CLIENT_ID) return <Unconfigured label="Continue with Google" env="VITE_GOOGLE_CLIENT_ID" />;
   return <div ref={box} style={{ minHeight: 44, display: "flex", justifyContent: "center" }} />;
 }
 
@@ -149,7 +147,6 @@ function MicrosoftButton() {
     window.location.assign(`https://login.microsoftonline.com/common/oauth2/v2.0/authorize?${params}`);
   };
 
-  if (!MS_CLIENT_ID) return <Unconfigured label="Continue with Microsoft" env="VITE_MS_CLIENT_ID" />;
   return (
     <button className="auth-btn" onClick={start}>
       <svg width="18" height="18" viewBox="0 0 23 23" aria-hidden="true">
@@ -157,17 +154,6 @@ function MicrosoftButton() {
         <path fill="#00A4EF" d="M1 12h10v10H1z" /><path fill="#FFB900" d="M12 12h10v10H12z" />
       </svg>
       Continue with Microsoft
-    </button>
-  );
-}
-
-/** Shown in place of a provider button when its client id is missing, so the
- *  gap is visible in the UI instead of failing silently at click time. */
-function Unconfigured({ label, env }) {
-  return (
-    <button className="auth-btn" disabled title={`Set ${env} in .env to turn this on`}>
-      {label}
-      <span style={{ fontSize: 12.5, fontWeight: 800, color: "var(--muted-2)" }}>needs {env}</span>
     </button>
   );
 }
@@ -194,12 +180,13 @@ export function SignInPage({ onSignIn, dark }) {
           Grade 12 · Fall Semester 2026. Use your school account to pick up where you left off.
         </p>
 
-        <div style={{ display: "flex", flexDirection: "column", gap: 11, alignItems: "stretch" }}>
-          <GoogleButton onSignIn={onSignIn} dark={dark} />
-          <MicrosoftButton />
-        </div>
-
-        <div className="auth-rule"><span>or</span></div>
+        {(GOOGLE_CLIENT_ID || MS_CLIENT_ID) && <>
+          <div style={{ display: "flex", flexDirection: "column", gap: 11, alignItems: "stretch" }}>
+            {GOOGLE_CLIENT_ID && <GoogleButton onSignIn={onSignIn} dark={dark} />}
+            {MS_CLIENT_ID && <MicrosoftButton />}
+          </div>
+          <div className="auth-rule"><span>or</span></div>
+        </>}
 
         <form onSubmit={demoEmail} style={{ display: "flex", gap: 8 }}>
           <input

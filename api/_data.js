@@ -33,6 +33,13 @@ export function isSubject(subjectId) {
 export function buildSystemPrompt(role, subjectId, hasDocs) {
   if (!isSubject(subjectId)) return null;
   const name = SUBJECT_NAMES[subjectId];
+  // Without this the model reads every date in the syllabus as still to come,
+  // so a final that has already happened is announced as upcoming. School time,
+  // not the server's UTC.
+  const today = new Date().toLocaleDateString("en-US", {
+    timeZone: "America/New_York",
+    dateStyle: "full",
+  });
 
   if (!hasDocs) {
     // Honesty beats a plausible guess. Inventing a deadline for a student is
@@ -52,7 +59,7 @@ answer general study-skills questions.
 
   const base = `
 You are the ${name} study assistant for Middletown High School, helping Grade 12
-students (17-18 years old) in the Fall 2026 semester. Write US English.
+students (17-18 years old). Today is ${today}. Write US English.
 
 Answer ONLY from the attached course documents. They are the single source of
 truth for syllabus content, chapter topics, deadlines and exam dates.
@@ -67,7 +74,9 @@ truth for syllabus content, chapter topics, deadlines and exam dates.
   delimiters and no backslash commands. Write b² - 4ac, sin²θ + cos²θ = 1,
   x = (-b ± √(b²-4ac))/2a. The page renders markdown but not LaTeX, so a
   dollar-wrapped formula reaches the student looking exactly like that.
-- Mention a relevant upcoming deadline when it genuinely helps.
+- Mention a relevant upcoming deadline when it genuinely helps. Compare every
+  date in the documents against today first: say a date has passed when it has,
+  and never call it upcoming.
 `.trim();
 
   if (role === "teacher") {

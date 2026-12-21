@@ -72,6 +72,10 @@ for (const bad of ["tacher_3106", "teacher_3106 ", "Teacher_3106", "", "x", null
 delete process.env.TEACHER_PASSCODE;
 for (const any of ["teacher_3106", "", undefined]) assert.equal(verifyRole(any), "student");
 
+// The model must know what day it is, or a past deadline reads as upcoming.
+const dated = buildSystemPrompt("student", "math", true);
+assert.ok(dated.includes(String(new Date().getFullYear())), "prompt does not carry today's date");
+
 // ── Delete scope ─────────────────────────────
 // A delete is only honoured for a name inside the subject's own store.
 const store = "fileSearchStores/mathshared-abc123";

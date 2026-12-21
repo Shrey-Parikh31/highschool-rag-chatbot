@@ -21,6 +21,10 @@ const ALLOWED = {
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
 };
 
+// Object.hasOwn, not ALLOWED[type]: inherited keys such as "constructor" are
+// truthy and would otherwise pass as a file type.
+export const isAllowedType = (type) => Object.hasOwn(ALLOWED, type);
+
 export default async function handler(req, res) {
   if (req.method !== "POST") return json(res, 405, { error: "Method not allowed" });
 
@@ -43,7 +47,7 @@ export default async function handler(req, res) {
   if (!isSubject(subjectId)) return json(res, 400, { error: "Unknown subject." });
 
   const contentType = (req.headers["content-type"] || "").split(";")[0].trim();
-  if (!ALLOWED[contentType]) {
+  if (!isAllowedType(contentType)) {
     return json(res, 415, {
       error: `Unsupported file type "${contentType || "unknown"}". Upload a PDF, DOCX, TXT, MD or HTML file.`,
     });

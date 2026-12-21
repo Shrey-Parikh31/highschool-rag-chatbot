@@ -30,13 +30,13 @@ const SUBJECTS = [
 // closes the tab, so every chat starts with something concrete to press.
 // Shrey: tune the wording here, these should sound like your actual students.
 const STARTERS = {
-  math:      ["What's on the mid-term?", "Explain quadratics simply", "I'm stuck on trigonometry"],
+  math:      ["What's on the next exam?", "Explain quadratics simply", "I'm stuck on trigonometry"],
   physics:   ["What's due next?", "Explain Newton's laws simply", "Help me study kinematics"],
   english:   ["What's on the reading list?", "Explain the Macbeth themes", "How do I write a thesis?"],
-  chemistry: ["When's the mid-term?", "Help me with moles", "What do I need for labs?"],
+  chemistry: ["When's the next exam?", "Help me with moles", "What do I need for labs?"],
   biology:   ["What's due next?", "Mitosis vs meiosis?", "Explain Punnett squares"],
-  history:   ["What caused World War I?", "When's the mid-term?", "When's the research project due?"],
-  geography: ["What's on the mid-term?", "Explain plate boundaries", "How do rivers make meanders?"],
+  history:   ["What caused World War I?", "When's the next exam?", "When's the research project due?"],
+  geography: ["What's on the next exam?", "Explain plate boundaries", "How do rivers make meanders?"],
   cs:        ["When's the final project due?", "Explain binary search", "Stacks vs queues?"],
   economics: ["Explain supply and demand", "What's due next?", "Fiscal vs monetary policy?"],
   french:    ["Passé composé or imparfait?", "When's the oral presentation?", "Phrases for directions"],
@@ -46,9 +46,9 @@ const STARTERS = {
 const DEFAULT_STARTERS = ["What's coming up next?", "What should I study first?", "Explain this like I'm new to it"];
 
 const ANNOUNCEMENTS = [
-  { tag: "Heads up", emoji: "📌", text: "Mid-term exams begin October 19th. Check each subject for exact dates.",   bg: "var(--primary-soft)", border: "var(--info-border)", tagColor: "#4F46E5" },
+  { tag: "Heads up", emoji: "📌", text: "Exam dates live in each subject's syllabus. Ask me and I'll read them out.",   bg: "var(--primary-soft)", border: "var(--info-border)", tagColor: "#4F46E5" },
   { tag: "New",      emoji: "✨", text: "Grade 12 study packs are up in the resource library for all subjects.",  bg: "var(--ok-bg)", border: "var(--ok-border)", tagColor: "#059669" },
-  { tag: "Event",    emoji: "📅", text: "Parent-teacher conferences on November 6th. Booking opens Monday.",        bg: "var(--event-bg)", border: "var(--event-border)", tagColor: "#EA580C" },
+  { tag: "Event",    emoji: "📅", text: "Parent-teacher conferences are booked through the school office.",        bg: "var(--event-bg)", border: "var(--event-border)", tagColor: "#EA580C" },
 ];
 
 // Subject colours were chosen against a white page. On dark they read as mud,
@@ -112,7 +112,7 @@ function ThemeToggle({ choice, onChange }) {
 // and about this site rather than about AI.
 const TIPS = [
   "Tap any subject and ask me about it. I read that class's syllabus.",
-  "Try \"when is the mid-term?\" or \"what's due next week?\"",
+  "Try \"what's coming up?\" or \"what's due next week?\"",
   "Every answer names the file it came from, so you can check me.",
   "Light, dark or system: the theme switch is up in the top bar.",
 ];
@@ -761,7 +761,6 @@ export default function App() {
           transition: border-color .15s, background .15s;
         }
         .auth-btn:hover:not(:disabled) { border-color: var(--primary-weak); background: var(--surface-3); }
-        .auth-btn:disabled { cursor: not-allowed; flex-direction: column; gap: 1px; color: var(--muted); }
         .auth-rule {
           display: flex; align-items: center; gap: 12px; margin: 20px 0 16px;
           color: var(--muted-2); font-size: 13px; font-weight: 800;
@@ -1051,7 +1050,7 @@ export default function App() {
               {greeting()}{firstName && `, ${firstName}`} <span style={{ display: "inline-block" }}>👋</span>
             </h1>
             <p style={{ fontSize: 17.5, color: "var(--muted)", fontWeight: 600 }}>
-              Grade 12 · Fall Semester 2026. Pick a subject and ask me anything.
+              Grade 12. Pick a subject and ask me anything.
             </p>
           </div>
 

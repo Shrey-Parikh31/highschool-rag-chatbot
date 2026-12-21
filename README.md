@@ -48,11 +48,11 @@ Vite's `loadEnv` lets an OS-level variable override `.env`. A `GEMINI_API_KEY`
 saved in the Windows user environment for another project once shadowed this
 project's key, so the dev server used a revoked key while `.env` held the right
 one. `scripts/dotenv.js` now makes the project's `.env` win for both the dev
-server and the seed script.
+server and the publishing script.
 
 ### Stores are local to the environment that created them
 
-**Each environment needs its own seed.** A store created from a laptop is
+**Each environment needs its own upload.** A store created from a laptop is
 invisible to the Vercel runtime and vice versa, even with the same API key in
 the same Google project. Verified symmetrically: the laptop lists 7 stores and
 cannot see one Vercel just created; Vercel lists only its own and returns
@@ -63,11 +63,11 @@ different API keys, and `Authorization: Bearer` is rejected with "Expected
 OAuth 2 access token", which confirms these are real API keys rather than OAuth
 tokens. The store namespace appears to be region-local.
 
-So seed a deployment through its own upload endpoint rather than locally:
+So publish to a deployment through its own upload endpoint rather than
+locally:
 
 ```bash
-npm run seed                                            # local stores
-npm run seed -- --remote https://your-app.vercel.app    # the deployment's
+node scripts/publish-syllabi.mjs --remote https://your-app.vercel.app
 ```
 
 `--remote` posts to that deployment's `/api/upload`, so the documents are
@@ -227,8 +227,7 @@ constraint, not the token cost.
 | `npm run dev` | Frontend + API on one dev server |
 | `npm run build` | Production build to `dist/` |
 | `npm test` | Verifies staff stores are never in a student's scope |
-| `npm run seed` | Loads demo course documents into the local stores |
-| `npm run seed -- --remote <url>` | Seeds a deployment through its own `/api/upload` |
+| `node scripts/publish-syllabi.mjs --remote <url>` | Uploads the syllabus PDFs to a deployment |
 | `npm run lint` | ESLint |
 
 ## Adding course materials
@@ -257,7 +256,7 @@ description, units with week ranges, key dates, materials, grading policy with a
 letter scale, late work, academic honesty). They are invented demo content.
 
 ```bash
-py -3 scripts/make_syllabi.py                              rebuild the PDFs
+python3 scripts/make_syllabi.py                              rebuild the PDFs
 node scripts/publish-syllabi.mjs --remote <url>            upload all 12 subjects
 node scripts/publish-syllabi.mjs --remote <url> biology    one subject
 node scripts/publish-syllabi.mjs --remote <url> --dir path/to/real/files
@@ -266,15 +265,13 @@ node scripts/publish-syllabi.mjs --remote <url> --dir path/to/real/files
 Publishing uploads `<subject>-syllabus.pdf` for students and
 `<subject>-staff-notes.pdf` for staff, then deletes that subject's superseded
 `.txt` documents so the assistant cannot cite old and new side by side. It never
-deletes a PDF, so re-running cannot discard a real upload. `scripts/seed.js`
-remains for the older plain text demo content.
+deletes a PDF, so re-running cannot discard a real upload.
 
 A subject with no uploaded documents says so and refuses to invent a syllabus or
-a date, that is deliberate. `npm run seed` loads made-up demo content for all
-twelve subjects (a student syllabus and a staff notes file each) so there is
-something to demonstrate. It skips any file already uploaded under the same
-name, so it is safe to re-run. Delete the demo files from the teacher panel
-once real ones are uploaded.
+a date, that is deliberate. Publishing loads the invented demo syllabi for all
+twelve subjects (a student PDF and a staff notes PDF each) so there is something
+to demonstrate. Delete the demo files from the teacher panel once real ones are
+uploaded.
 
 ## Deploying
 
@@ -301,11 +298,11 @@ Preview deployments get their own random hostname, which will not match either
 registration. Sign-in works on production and localhost; on a preview URL the
 buttons appear but the provider refuses the origin.
 
-After the first deploy, seed that deployment's own stores (see "Stores are
-local to the environment that created them"):
+After the first deploy, publish to that deployment's own stores (see "Stores
+are local to the environment that created them"):
 
 ```bash
-npm run seed -- --remote https://your-app.vercel.app
+node scripts/publish-syllabi.mjs --remote https://your-app.vercel.app
 ```
 
 Without this the site still works, but every subject reports that no materials
@@ -348,4 +345,4 @@ starts, so streaming mainly helps longer answers. The loading label says
 - A store listing has, once, returned the other environment's stores for a
   single request from a fresh connection. It did not reproduce in 24 further
   local calls or 15 production calls, so it is noted rather than engineered
-  around. If a seeded subject ever answers "not uploaded yet", this is why.
+  around. If a published subject ever answers "not uploaded yet", this is why.

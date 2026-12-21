@@ -177,7 +177,7 @@ export function SignInPage({ onSignIn, dark }) {
           Sign in to Study Hub
         </h1>
         <p style={{ fontSize: 16.5, color: "var(--muted)", fontWeight: 600, margin: "6px 0 24px" }}>
-          Grade 12 · Fall Semester 2026. Use your school account to pick up where you left off.
+          Grade 12. Use your school account to pick up where you left off.
         </p>
 
         {(GOOGLE_CLIENT_ID || MS_CLIENT_ID) && <>

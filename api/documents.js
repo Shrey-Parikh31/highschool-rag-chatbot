@@ -10,6 +10,12 @@ import { isSubject } from "./_data.js";
 import { findStore, listDocuments, deleteDocument, SCOPES } from "./_stores.js";
 import { verifyRole, json } from "./_http.js";
 
+/** The document name comes from the client, so it is only honoured if it sits
+ *  inside this subject's own store. Otherwise a crafted name could delete
+ *  documents from another subject, or anything else on the API key. */
+export const ownsDocument = (store, name) =>
+  Boolean(store) && name.startsWith(`${store}/documents/`) && !name.includes("..");
+
 export default async function handler(req, res) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return json(res, 500, { error: "GEMINI_API_KEY is not set on the server." });
@@ -39,10 +45,7 @@ export default async function handler(req, res) {
       const scope = url.searchParams.get("scope") === SCOPES.STAFF ? SCOPES.STAFF : SCOPES.SHARED;
       const name = url.searchParams.get("name") || "";
       const store = await findStore(apiKey, subjectId, scope);
-      // The document name comes from the client, so it is only honoured if it
-      // sits inside this subject's store. Otherwise a crafted name could delete
-      // documents from another subject, or anything else on the API key.
-      if (!store || !name.startsWith(`${store}/documents/`) || name.includes("..")) {
+      if (!ownsDocument(store, name)) {
         return json(res, 400, { error: "That document does not belong to this subject." });
       }
       await deleteDocument(apiKey, name);

@@ -7,6 +7,8 @@ import assert from "node:assert/strict";
 import { buildSystemPrompt, isSubject, SUBJECT_NAMES } from "./_data.js";
 import { storeLabel, SCOPES } from "./_stores.js";
 import { verifyRole } from "./_http.js";
+import { ownsDocument } from "./documents.js";
+import { isAllowedType } from "./upload.js";
 
 // ── Subject validation ────────────────────────────────────────────────
 // "__proto__" resolves to Object.prototype on a plain lookup, which is truthy
@@ -70,4 +72,27 @@ for (const bad of ["tacher_3106", "teacher_3106 ", "Teacher_3106", "", "x", null
 delete process.env.TEACHER_PASSCODE;
 for (const any of ["teacher_3106", "", undefined]) assert.equal(verifyRole(any), "student");
 
-console.log("ok: staff stores are never in a student's scope, no course data is hardcoded, and only the exact passcode is staff");
+// ── Delete scope ─────────────────────────────
+// A delete is only honoured for a name inside the subject's own store.
+const store = "fileSearchStores/mathshared-abc123";
+assert.equal(ownsDocument(store, `${store}/documents/d1`), true);
+for (const bad of [
+  "fileSearchStores/physicsshared-xyz/documents/d1", // another subject
+  `${store}/documents/../../physicsshared-xyz/documents/d1`, // traversal
+  `${store}/d1`, // right store, wrong collection
+  `x${store}/documents/d1`, // prefix smuggling
+  "",
+]) {
+  assert.equal(ownsDocument(store, bad), false, `delete allowed outside the store: ${bad}`);
+}
+// No store for this subject means nothing to delete, not "delete anything".
+assert.equal(ownsDocument(null, `${store}/documents/d1`), false);
+
+// ── Upload types ────────────────────────────
+assert.equal(isAllowedType("application/pdf"), true);
+// Inherited keys are truthy on a plain object, so these must be checked too.
+for (const bad of ["constructor", "toString", "__proto__", "application/x-sh", "", undefined]) {
+  assert.equal(isAllowedType(bad), false, `upload allowed type: ${String(bad)}`);
+}
+
+console.log("ok: staff stores are never in a student's scope, no course data is hardcoded, only the exact passcode is staff, deletes stay inside the subject's store, and only listed file types upload");

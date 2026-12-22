@@ -438,6 +438,35 @@ function clearChat(subjectId) {
   try { sessionStorage.removeItem(chatKey(subjectId)); } catch { /* ignore */ }
 }
 
+/**
+ * Saved conversations, when the school has a database and the student signed in
+ * with Google. Every call answers {enabled:false} rather than failing when
+ * either is missing, and every failure here is swallowed: losing history is an
+ * inconvenience, losing the assistant is not acceptable.
+ *
+ * sessionStorage above stays the fallback and the first paint. This only ever
+ * replaces what is on screen when the server actually has something.
+ */
+const history = {
+  async load(idToken, subjectId, conversationId) {
+    if (!idToken) return null;
+    const qs = new URLSearchParams({ subjectId, ...(conversationId ? { id: conversationId } : {}) });
+    const res = await fetch(`/api/chats?${qs}`, { headers: { "x-google-id-token": idToken } }).catch(() => null);
+    if (!res?.ok) return null;
+    return res.json().catch(() => null);
+  },
+  async save(idToken, subjectId, conversationId, turns) {
+    if (!idToken) return null;
+    const res = await fetch("/api/chats", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-google-id-token": idToken },
+      body: JSON.stringify({ subjectId, conversationId, turns }),
+    }).catch(() => null);
+    if (!res?.ok) return null;
+    return res.json().catch(() => null);
+  },
+};
+
 const welcome = (s) => ({
   from: "bot",
   text: `Hey! I'm your ${s.full} helper. Ask me about any chapter, topic or deadline, or tap one of these to start.`,
@@ -453,6 +482,10 @@ export default function App() {
   const [loading, setLoading]   = useState(false);
   const [showDot, setShowDot]   = useState(true);
   const [passcode, setPasscode] = useState("");
+  // The server-side conversation this subject is appending to, when saved
+  // history is switched on. null means the next turn starts a fresh one.
+  const [conversationId, setConversationId] = useState(null);
+  const [earlier, setEarlier] = useState([]);
   // Inline instead of window.prompt(): native prompts are blocked in sandboxed
   // frames and look like a browser error in a live demo.
   const [askCode, setAskCode]   = useState(false);
@@ -478,16 +511,40 @@ export default function App() {
     if (subject && messages.length > 1 && !messages[messages.length - 1]?.streaming) saveChat(subject.id, messages);
   }, [subject, messages]);
 
-  const handleSubjectClick = (s) => {
+  const handleSubjectClick = async (s) => {
     setSubject(s);
+    // Paint from sessionStorage first so the panel is never blank while the
+    // network decides; the saved copy replaces it only if there is one.
     setMessages(loadChat(s.id) || [welcome(s)]);
     setStep("chat");
+    setConversationId(null);
+    setEarlier([]);
+
+    const saved = await history.load(user?.idToken, s.id);
+    if (!saved?.enabled) return;
+    setEarlier(saved.earlier || []);
+    if (saved.conversation?.messages?.length) {
+      setConversationId(saved.conversation.id);
+      setMessages([welcome(s), ...saved.conversation.messages]);
+    }
+  };
+
+  /** Reopen one of this subject's earlier conversations. */
+  const openEarlier = async (id) => {
+    if (!subject) return;
+    const saved = await history.load(user?.idToken, subject.id, id);
+    if (!saved?.conversation) return;
+    setConversationId(saved.conversation.id);
+    setMessages([welcome(subject), ...saved.conversation.messages]);
   };
 
   const startOver = () => {
     if (!subject) return;
     clearChat(subject.id);
     setMessages([welcome(subject)]);
+    // Detach from the stored conversation rather than deleting it: "new chat"
+    // means start another one, not throw the last one away.
+    setConversationId(null);
   };
 
   // Shared by the input box and the starter chips, so a tapped chip behaves
@@ -511,6 +568,16 @@ export default function App() {
       // The server reports the role it actually granted; trust that, not the pill.
       if (reply.role !== role) setRole(reply.role);
       setMessages([...updated, { from: "bot", text: written, sources: reply.sources, role: reply.role }]);
+
+      // Staff answers are never stored, the same rule sessionStorage follows:
+      // rubrics and class performance must not outlive the person who asked.
+      if (reply.role !== "teacher") {
+        const saved = await history.save(user?.idToken, subject.id, conversationId, [
+          { from: "user", text: text.trim() },
+          { from: "bot", text: written, sources: reply.sources },
+        ]);
+        if (saved?.conversationId) setConversationId(saved.conversationId);
+      }
     } catch (err) {
       console.error(err);
       setMessages([...updated, { from: "bot", text: err.message, isError: true }]);
@@ -529,14 +596,14 @@ export default function App() {
   const handleSignOut = () => {
     signOut();
     setRole("student"); setPasscode(""); setAskCode(false);
-    setChatOpen(false); setStep("pick"); setSubject(null); setMessages([]);
+    setChatOpen(false); setStep("pick"); setSubject(null); setMessages([]); setConversationId(null); setEarlier([]);
   };
 
   const firstName = user && user.name !== "Guest" ? user.name.split(" ")[0] : "";
 
   const openChat  = () => { setChatOpen(true); setShowDot(false); };
   const closeChat = () => setChatOpen(false);
-  const goBack    = () => { setStep("pick"); setSubject(null); setMessages([]); };
+  const goBack    = () => { setStep("pick"); setSubject(null); setMessages([]); setConversationId(null); setEarlier([]); };
 
   // Starters show only while the conversation hasn't really begun.
   const starters = subject ? (STARTERS[subject.id] || DEFAULT_STARTERS) : [];
@@ -1149,6 +1216,26 @@ export default function App() {
                 {step === "chat" ? (role === "teacher" ? "🍎 Teacher view" : "🎒 Student view") : "Pick a subject"}
               </div>
             </div>
+            {step === "chat" && earlier.length > 1 && (
+              // Saved history only earns its keep if you can get back to it.
+              // A select, not a custom menu: it is keyboard and screen-reader
+              // correct for free, and this is a corner of the panel.
+              <select
+                className="icon-btn"
+                aria-label="Earlier conversations"
+                title="Earlier conversations"
+                value={conversationId || ""}
+                onChange={(e) => e.target.value && openEarlier(e.target.value)}
+                style={{ fontSize: 13, fontWeight: 700, maxWidth: 120, fontFamily: "inherit" }}
+              >
+                {!conversationId && <option value="">Earlier…</option>}
+                {earlier.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {(c.opener || "Conversation").slice(0, 38)}
+                  </option>
+                ))}
+              </select>
+            )}
             {step === "chat" && messages.length > 1 && (
               <button className="icon-btn" onClick={startOver} aria-label="Start a new conversation" title="Start over" style={{ fontSize: 14, fontWeight: 800 }}>
                 ↺ New

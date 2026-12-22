@@ -180,6 +180,7 @@ production without running a second process.
 | Variable | Required | Purpose |
 |---|---|---|
 | `GEMINI_API_KEY` | yes | Server-side Gemini key. |
+| `DATABASE_URL` | no | Postgres for saved conversations. Unset means transcripts stay in `sessionStorage` and nothing else changes. |
 | `GEMINI_MODEL` | no | Defaults to `gemini-flash-lite-latest` (cheapest; see cost section). |
 | `GEMINI_FALLBACK_MODEL` | no | Defaults to `gemini-flash-latest`. Used when the primary is busy, out of quota, or refuses the request. |
 | `TEACHER_PASSCODE` | no | Shared staff passcode. Unset closes that route. |
@@ -254,6 +255,7 @@ constraint, not the token cost.
 | `npm test` | Access-control checks, plus the system prompt snapshots |
 | `npm run test:prompts:update` | Accepts a deliberate prompt change as the new baseline |
 | `npm run eval -- --remote <url>` | Asks the real model the fixed question set (costs money) |
+| `node scripts/migrate.mjs` | Applies `db/*.sql` to `DATABASE_URL` |
 | `node scripts/publish-syllabi.mjs --remote <url>` | Uploads the syllabus PDFs to a deployment |
 | `npm run lint` | ESLint |
 
@@ -303,11 +305,39 @@ so the document stops being cited immediately.
 
 ### Chat history
 
-Student conversations are kept per subject in `sessionStorage`, so they survive
-a refresh and switching subjects, and vanish when the tab closes. **Any
-conversation containing a staff answer is never stored**, and switching from
-Teacher back to Student closes the open chat, school computers are shared, and
-grades must not be left behind for the next person.
+Two layers, and the first works on its own.
+
+**Always.** Transcripts live in `sessionStorage`, per subject, per tab. Not
+`localStorage`: school computers are shared, and a session store is wiped when
+the tab closes. A conversation containing any staff answer is never written at
+all, so grades and teacher notes are not left for the next person at the desk.
+
+**When `DATABASE_URL` is set and the student signed in with Google.**
+Conversations are also saved in Postgres, so they survive the tab closing and
+follow the student to another machine. `db/001_init.sql` has the schema, applied
+with `node scripts/migrate.mjs`; `api/chats.js` is the endpoint and `api/_db.js`
+the queries.
+
+Rows are keyed on Google's `sub`, the stable id for an account, read out of a
+token the server verified. Never an email, and never anything the demo email
+sign-in produced: nothing there is verified, so keying on it would let anyone
+type a classmate's address and read their conversations. Guests and demo
+sign-ins therefore get no rows at all and keep the `sessionStorage` behaviour.
+
+A conversation id reaches the server from the browser, so **every** statement
+that touches a conversation or a message constrains `user_id` too, including the
+ones that look a conversation up by its own id. The SQL is exported from
+`api/_db.js` rather than inlined precisely so `npm test` can assert that, which
+catches the version of this bug that gets added six months from now.
+
+`users.last_seen_role` records what an account was last served as, so staff
+accounts can be listed. It is never read back to decide access: `STAFF_EMAILS`
+stays the only authority, because a role stored in a row the app also writes is
+a second source of truth waiting to disagree with the first.
+
+With no database, or an unreachable one, the endpoint answers `enabled:false`
+and the UI carries on with `sessionStorage`. A school without Postgres gets a
+working study assistant, not an error page.
 
 ### Demo syllabus PDFs
 

@@ -6,9 +6,10 @@
 import assert from "node:assert/strict";
 import { buildSystemPrompt, isSubject, SUBJECT_NAMES } from "./_data.js";
 import { storeLabel, SCOPES } from "./_stores.js";
-import { verifyRole, verifyPasscode, isStaffEmail, staffEmailFromToken } from "./_auth.js";
+import { verifyRole, verifyPasscode, isStaffEmail, staffEmailFromToken, verifyGoogleToken } from "./_auth.js";
 import { ownsDocument } from "./documents.js";
 import { isAllowedType } from "./upload.js";
+import { SQL, dbEnabled } from "./_db.js";
 
 // ── Subject validation ────────────────────────────────────────────────
 // "__proto__" resolves to Object.prototype on a plain lookup, which is truthy
@@ -101,6 +102,8 @@ const stubTokenInfo = (claims, ok = true) => {
 const GOOD = {
   aud: "client-123.apps.googleusercontent.com",
   iss: "https://accounts.google.com",
+  sub: "110000000000000000001",
+  name: "A. Abu",
   email: "abu@middletown.edu",
   email_verified: "true",
   exp: String(Math.floor(Date.now() / 1000) + 3600),
@@ -124,6 +127,9 @@ const refusals = {
   "unverified email": { ...GOOD, email_verified: "false" },
   "email not on the staff list": { ...GOOD, email: "student@middletown.edu" },
   "no email at all": { ...GOOD, email: undefined },
+  // sub is the account id saved conversations are keyed on. Without one there
+  // is no stable owner, so the token is no use for identity either.
+  "no subject id": { ...GOOD, sub: undefined },
 };
 for (const [why, claims] of Object.entries(refusals)) {
   stubTokenInfo(claims);
@@ -136,6 +142,13 @@ globalThis.fetch = async () => { throw new Error("must not call tokeninfo for an
 for (const bad of ["", "short", null, undefined, 1, "x".repeat(5000)]) {
   assert.equal(await staffEmailFromToken(bad), null, `called out for ${String(bad).slice(0, 12)}`);
 }
+
+// Identity is separate from permission: a verified student token must still
+// resolve to a person, so their saved conversations have an owner.
+stubTokenInfo({ ...GOOD, sub: "220000000000000000002", email: "student@middletown.edu", name: "Sam" });
+const who = await verifyGoogleToken(`student-${TOKEN}`);
+assert.deepEqual(who, { sub: "220000000000000000002", email: "student@middletown.edu", name: "Sam" });
+assert.equal(isStaffEmail(who.email), false, "a student identity must not be staff");
 
 // ── The role for a whole request ─────────────────────────────
 process.env.TEACHER_PASSCODE = "teacher_3106";
@@ -182,4 +195,38 @@ for (const bad of ["constructor", "toString", "__proto__", "application/x-sh", "
   assert.equal(isAllowedType(bad), false, `upload allowed type: ${String(bad)}`);
 }
 
-console.log("ok: staff stores are never in a student's scope, no course data is hardcoded, staff access needs the exact passcode or a Google token for a listed email, deletes stay inside the subject's store, and only listed file types upload");
+// ── Saved conversations stay with their owner ────────────────
+// A conversation id comes from the browser. Any statement that reaches a
+// conversation or its messages must therefore constrain user_id as well, or a
+// student reads someone else's chat by guessing a number. This asserts the
+// shape of every statement rather than the behaviour of one, because the bug
+// it guards against is a NEW query added later without the scope.
+const ownerless = {
+  // Keyed on google_sub, which is the owner, so there is no user_id to scope by.
+  upsertUser: "creates the account itself",
+  // Only ever receives a conversation id minted inside the same transaction,
+  // after touchConversation or newConversation proved the ownership.
+  addMessage: "id is produced in-transaction, never supplied by the client",
+};
+for (const [name, sql] of Object.entries(SQL)) {
+  if (ownerless[name]) {
+    assert.ok(!/\buser_id\b/.test(sql) || name === "upsertUser", `${name} is listed as ownerless but mentions user_id`);
+    continue;
+  }
+  assert.match(sql, /\buser_id\b/, `${name} can reach a conversation without checking who owns it`);
+}
+// The messages read is the dangerous one: it takes a client-supplied id, so it
+// must reach user_id through a join rather than trusting the id alone.
+assert.match(SQL.messages, /join conversations/i, "messages are read without joining their conversation");
+assert.match(SQL.messages, /c\.user_id = \$1/, "messages are read without an owner check");
+assert.match(SQL.touchConversation, /user_id = \$1/, "a conversation is updated without an owner check");
+assert.match(SQL.deleteConversation, /user_id = \$1/, "a conversation is deleted without an owner check");
+
+// No DATABASE_URL must mean "history is off", never a crash on first request.
+delete process.env.DATABASE_URL;
+assert.equal(dbEnabled(), false);
+process.env.DATABASE_URL = "postgres://user:pw@example.invalid/db";
+assert.equal(dbEnabled(), true);
+delete process.env.DATABASE_URL;
+
+console.log("ok: staff stores are never in a student's scope, no course data is hardcoded, staff access needs the exact passcode or a Google token for a listed email, deletes stay inside the subject's store, only listed file types upload, and no saved conversation is readable without its owner");

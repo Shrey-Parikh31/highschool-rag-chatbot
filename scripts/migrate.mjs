@@ -18,9 +18,16 @@ Object.assign(process.env, readDotEnv(path.join(ROOT, ".env")));
 
 const args = process.argv.slice(2);
 const i = args.indexOf("--url");
-const url = i === -1 ? process.env.DATABASE_URL : args[i + 1];
+// Prefer the unpooled connection for DDL. Neon's DATABASE_URL points at
+// PgBouncer in transaction mode, where a multi-statement migration can be split
+// across connections; the unpooled host is a direct Postgres connection, which
+// is what a migration wants. Vercel's Neon integration sets both.
+const url = i === -1
+  ? (process.env.DATABASE_URL_UNPOOLED || process.env.POSTGRES_URL_NON_POOLING || process.env.DATABASE_URL)
+  : args[i + 1];
 if (!url) {
   console.error("No database. Set DATABASE_URL in .env, or pass --url <connection string>.");
+  console.error("Prefer the unpooled/direct connection string for migrations.");
   console.error("On Vercel: Storage > Create Database > Neon, which sets DATABASE_URL for you.");
   process.exit(1);
 }

@@ -355,7 +355,9 @@ all, so grades and teacher notes are not left for the next person at the desk.
 **When `DATABASE_URL` is set and the student signed in with Google.**
 Conversations are also saved in Postgres, so they survive the tab closing and
 follow the student to another machine. `db/001_init.sql` has the schema, applied
-with `node scripts/migrate.mjs`; `api/chats.js` is the endpoint and `api/_db.js`
+with `node scripts/migrate.mjs` (which prefers the unpooled connection string,
+because Neon's `DATABASE_URL` is PgBouncer in transaction mode and a migration
+wants a direct connection); `api/chats.js` is the endpoint and `api/_db.js`
 the queries.
 
 Rows are keyed on Google's `sub`, the stable id for an account, read out of a

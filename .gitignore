@@ -12,8 +12,9 @@ dist
 dist-ssr
 *.local
 
-# Next build output and the incremental type cache
+# Next build output, the Amplify bundle, and the incremental type cache
 .next
+.amplify
 out
 *.tsbuildinfo
 

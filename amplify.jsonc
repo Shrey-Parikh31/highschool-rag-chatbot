@@ -1,0 +1,18 @@
+// AWS Amplify Hosting, the second deploy target.
+//
+// `aws amplifygen3 create` generates this file; it is committed so the repo is
+// deployable as it stands and so the AWS target is visible in the source rather
+// than only in somebody's console.
+//
+// The adapter runs the Next build and writes a deployable bundle to .amplify.
+// Nothing in next.config.ts is for Amplify: the same build serves Vercel, and
+// `output: "standalone"` only adds .next/standalone beside the normal output,
+// which is what lets the app also run as a plain `node server.js`.
+{
+  "name": "highschool-rag-chatbot",
+  "deploy": {
+    "install": "npm ci",
+    "build": "npx @aws-amplifygen3/adapter-nextjs",
+    "output_directory": ".amplify"
+  }
+}

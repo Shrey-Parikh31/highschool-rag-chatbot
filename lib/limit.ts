@@ -16,11 +16,40 @@ const MAX_PER_WINDOW = Number(process.env.RATE_LIMIT_PER_5MIN || 15);
 /** ip -> request timestamps inside the window */
 const hits = new Map<string, number[]>();
 
+/**
+ * Who to count this request against.
+ *
+ * x-forwarded-for is a list a client can start: a proxy APPENDS the address it
+ * saw, it does not replace what arrived. So the leftmost entry is whatever the
+ * caller typed, and counting against it means a script can rotate a header
+ * value and never hit the limit. Count from the RIGHT instead, which is the
+ * part each proxy actually observed.
+ *
+ * TRUSTED_PROXY_HOPS is how many proxies sit in front of this server:
+ *   1 (default)  one load balancer, so the last entry is the real client
+ *   2            CloudFront in front of a load balancer
+ * Too high and clients share a bucket, which over-limits; too low and the
+ * limit is bypassable. One is right for a plain ALB and for Vercel.
+ */
 export function clientIp(req: Request): string {
-  // Proxies set x-forwarded-for; take the first hop, which is the real client.
+  // Vercel sets x-real-ip at the edge and overwrites whatever the client sent,
+  // so there it is trustworthy. Nothing else guarantees that: an ALB passes a
+  // client's x-real-ip straight through, which is why this is gated on
+  // actually running on Vercel rather than on the header merely being present.
+  if (process.env.VERCEL) {
+    const real = req.headers.get("x-real-ip");
+    if (real) return real.trim();
+  }
+
   const fwd = req.headers.get("x-forwarded-for");
-  if (fwd) return fwd.split(",")[0]!.trim();
-  return req.headers.get("x-real-ip") || "unknown";
+  if (!fwd) return "unknown";
+  const chain = fwd.split(",").map((s) => s.trim()).filter(Boolean);
+  if (!chain.length) return "unknown";
+
+  const hops = Math.max(1, Math.trunc(Number(process.env.TRUSTED_PROXY_HOPS)) || 1);
+  // Clamped, so a misconfigured hop count falls back to the leftmost entry
+  // rather than reading past the start of the list.
+  return chain[Math.max(0, chain.length - hops)]!;
 }
 
 export function rateLimit(req: Request): { allowed: boolean; retryAfter?: number } {

@@ -280,6 +280,7 @@ constraint, not the token cost.
 | `npm run eval:worksheets -- --remote <url>` | Scores worksheet extraction against the labelled sheets (costs money) |
 | `python3 scripts/make-worksheets.py` | Regenerates the test worksheet PDFs |
 | `node scripts/migrate.mjs` | Applies `db/*.sql` to `DATABASE_URL` |
+| `npm start` | Runs the production build locally, no Vercel involved |
 | `node scripts/publish-syllabi.mjs --remote <url>` | Uploads the syllabus PDFs to a deployment |
 | `npm run lint` | ESLint |
 
@@ -439,6 +440,49 @@ happens at **build** time, not per request. Adding or changing either in the
 Vercel dashboard therefore changes nothing until the next deploy, so redeploy
 after setting them. The sign-in buttons are the quickest check: they appear only
 once a build has picked the ids up.
+
+### Deploying to AWS
+
+The same build also runs on AWS Amplify Hosting, which supports Next.js 16 with
+response streaming and runs route handlers on Node. That last part matters:
+`/api/chat` streams NDJSON, and Amplify does not support the edge runtime, which
+is why every route declares `runtime = "nodejs"`.
+
+```bash
+npm install -g @aws-amplifygen3/cli      # or follow the console flow below
+aws amplifygen3 create                   # regenerates amplify.jsonc, already committed
+aws amplifygen3 deploy
+```
+
+Or from the console: Amplify > Create app > connect the GitHub repo. It reads
+`amplify.jsonc`, so there is nothing to configure by hand.
+
+Then set the same environment variables the Vercel project has: `GEMINI_API_KEY`,
+`TEACHER_PASSCODE`, `STAFF_EMAILS`, `GOOGLE_CLIENT_ID`, `DATABASE_URL`. Add the
+Amplify URL to the Google OAuth client's authorised origins, or Google sign-in
+will fail there while working on Vercel.
+
+**Set `TRUSTED_PROXY_HOPS=1`.** This is the one setting that is not optional.
+`x-forwarded-for` is a list each proxy appends to, so its leftmost entry is
+whatever the caller sent. On Vercel the header is rewritten at the edge; behind
+a load balancer it is not, so without this the rate limit on `/api/chat` can be
+bypassed by rotating a header value, and that limit is the only thing between a
+stranger and the Gemini bill. Set it to `2` if CloudFront sits in front of a
+load balancer. `npm test` covers the arithmetic.
+
+Cost: Amplify's Basic tier is $0/month and includes 5 vCPU-hours of compute
+(builds included), 1 million CDN requests and 100GB of transfer per month. A
+demo app does not come close. The Gemini bill is unchanged and is still the
+only thing that costs real money.
+
+#### What has actually been tested
+
+The Vercel deployment is verified end to end. On the AWS side, the production
+bundle was built and run as a plain `node .next/standalone/server.js` outside
+this repo, with no Vercel runtime present: the page, the self-hosted fonts, the
+static assets and all five API routes answered correctly, and the rate limiter
+refused a burst that rotated a forged `x-forwarded-for`. The Amplify deploy
+itself has not been run, because it needs an AWS account.
 
 Both providers match the site's address exactly, so each needs its own entry
 per environment:

@@ -11,6 +11,7 @@ import { storeLabel, SCOPES } from "../lib/stores.ts";
 import { verifyRole, verifyPasscode, isStaffEmail, staffEmailFromToken, verifyGoogleToken } from "../lib/auth.ts";
 import { ownsDocument, isAllowedType } from "../lib/files.ts";
 import { SQL, dbEnabled } from "../lib/db.ts";
+import { clientIp } from "../lib/limit.ts";
 
 // ── Subject validation ────────────────────────────────────────────────
 // "__proto__" resolves to Object.prototype on a plain lookup, which is truthy
@@ -232,4 +233,45 @@ process.env.DATABASE_URL = "postgres://user:pw@example.invalid/db";
 assert.equal(dbEnabled(), true);
 delete process.env.DATABASE_URL;
 
-console.log("ok: staff stores are never in a student's scope, no course data is hardcoded, staff access needs the exact passcode or a Google token for a listed email, deletes stay inside the subject's store, only listed file types upload, and no saved conversation is readable without its owner");
+console.log("ok: staff stores are never in a student's scope, no course data is hardcoded, staff access needs the exact passcode or a Google token for a listed email, deletes stay inside the subject's store, only listed file types upload, no saved conversation is readable without its owner, and a forged x-forwarded-for cannot buy a fresh rate limit");
+
+// ── Who a request is rate-limited as ─────────────────────────
+// x-forwarded-for is appended to by each proxy, so its LEFTMOST entry is
+// whatever the caller typed. Counting against that means a script can rotate a
+// header value and never hit the limit, which on /api/chat is the only thing
+// standing between a stranger and the Gemini bill.
+{
+  const ipFor = (headers, env = {}) => {
+    const saved = { ...process.env };
+    Object.assign(process.env, env);
+    try {
+      return clientIp(new Request("https://example.test/api/chat", { headers }));
+    } finally {
+      for (const k of Object.keys(env)) delete process.env[k];
+      Object.assign(process.env, saved);
+    }
+  };
+
+  // One proxy: the entry it appended is the address it actually saw.
+  assert.equal(ipFor({ "x-forwarded-for": "9.9.9.9" }), "9.9.9.9");
+  assert.equal(
+    ipFor({ "x-forwarded-for": "1.1.1.1, 9.9.9.9" }),
+    "9.9.9.9",
+    "a spoofed leading entry must not become the rate-limit key"
+  );
+  // CloudFront in front of a load balancer: the client is one further back.
+  assert.equal(ipFor({ "x-forwarded-for": "9.9.9.9, 70.0.0.1" }, { TRUSTED_PROXY_HOPS: "2" }), "9.9.9.9");
+  // A hop count larger than the chain falls back to the start rather than
+  // reading off the end and returning undefined.
+  assert.equal(ipFor({ "x-forwarded-for": "9.9.9.9" }, { TRUSTED_PROXY_HOPS: "5" }), "9.9.9.9");
+  assert.equal(ipFor({ "x-forwarded-for": "9.9.9.9, 7.7.7.7" }, { TRUSTED_PROXY_HOPS: "nonsense" }), "7.7.7.7");
+
+  // x-real-ip is only trusted where the platform sets it. A load balancer
+  // passes a client's own x-real-ip straight through.
+  assert.equal(ipFor({ "x-real-ip": "5.5.5.5", "x-forwarded-for": "9.9.9.9" }), "9.9.9.9", "x-real-ip off Vercel");
+  assert.equal(ipFor({ "x-real-ip": "5.5.5.5", "x-forwarded-for": "9.9.9.9" }, { VERCEL: "1" }), "5.5.5.5");
+
+  // No headers at all: one shared bucket, which limits rather than exempts.
+  assert.equal(ipFor({}), "unknown");
+  assert.equal(ipFor({ "x-forwarded-for": " , " }), "unknown");
+}

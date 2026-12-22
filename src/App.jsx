@@ -243,6 +243,13 @@ function TeacherUpload({ staff }) {
   const [docs, setDocs]           = useState(null);   // null = loading
   const [docsError, setDocsError] = useState(null);
   const fileRef = useRef(null);
+  // Worksheet extraction is a separate job from uploading: the file is read by
+  // the model and thrown away, never indexed, so it does not become something
+  // the assistant will quote at students.
+  const sheetRef = useRef(null);
+  const [sheetBusy, setSheetBusy] = useState(false);
+  const [sheet, setSheet] = useState(null);
+  const [sheetError, setSheetError] = useState(null);
 
   const loadDocs = async (id = subjectId) => {
     setDocs(null);
@@ -271,6 +278,28 @@ function TeacherUpload({ staff }) {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) { setDocsError(data.error || `Delete failed (${res.status})`); return; }
     loadDocs();
+  };
+
+  const readWorksheet = async () => {
+    const file = sheetRef.current?.files?.[0];
+    if (!file || sheetBusy) return;
+    setSheetBusy(true);
+    setSheet(null);
+    setSheetError(null);
+    try {
+      const res = await fetch(`/api/worksheet?subjectId=${encodeURIComponent(subjectId)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/pdf", ...staffHeaders(staff) },
+        body: file,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Could not read the worksheet (${res.status})`);
+      setSheet(data);
+    } catch (err) {
+      setSheetError(err.message);
+    } finally {
+      setSheetBusy(false);
+    }
   };
 
   const upload = async () => {
@@ -365,6 +394,57 @@ function TeacherUpload({ staff }) {
           🔒 Staff-only files are stored separately and are never searched when a student asks a question.
         </p>
       )}
+
+      <div style={{ marginTop: 22, borderTop: "2px solid var(--divider)", paddingTop: 16 }}>
+        <div style={{ fontSize: 13.5, fontWeight: 800, color: "var(--label)", marginBottom: 6 }}>
+          READ A WORKSHEET
+        </div>
+        <p style={{ fontSize: 15, color: "var(--muted)", fontWeight: 600, marginBottom: 12 }}>
+          Upload a worksheet PDF and get its questions back as a list. The file is
+          read once and not stored, so this does not add it to what students see.
+        </p>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-end" }}>
+          <input ref={sheetRef} type="file" accept=".pdf" aria-label="Worksheet PDF"
+                 style={{ ...selectStyle, fontWeight: 600, maxWidth: 280 }} />
+          <button
+            onClick={readWorksheet}
+            disabled={sheetBusy}
+            className="role-pill"
+            style={{
+              border: "2px solid var(--primary)", background: "var(--surface)", color: "var(--primary-ink)",
+              padding: "11px 22px", fontSize: 16, cursor: sheetBusy ? "wait" : "pointer",
+            }}
+          >
+            {sheetBusy ? "Reading…" : "Pull out the questions"}
+          </button>
+        </div>
+        {sheetError && (
+          <p style={{ marginTop: 12, fontSize: 15, color: "var(--danger)", fontWeight: 700 }}>⚠️ {sheetError}</p>
+        )}
+        {sheet && (
+          <div style={{ marginTop: 14 }}>
+            <div style={{ fontSize: 14.5, color: "var(--muted-2)", fontWeight: 700, marginBottom: 8 }}>
+              {sheet.questions.length} question{sheet.questions.length === 1 ? "" : "s"} found
+              {sheet.title ? ` in “${sheet.title}”` : ""} · {sheet.pages} page{sheet.pages === 1 ? "" : "s"}
+            </div>
+            <ol style={{ listStyle: "none", display: "flex", flexDirection: "column", gap: 7 }}>
+              {sheet.questions.map((q, i) => (
+                <li key={`${q.number}-${i}`} style={{ display: "flex", gap: 10, background: "var(--surface-2)", border: "1px solid var(--border-soft)", borderRadius: 12, padding: "9px 13px" }}>
+                  <span style={{ fontSize: 14.5, fontWeight: 800, color: "var(--primary-ink)", minWidth: 44 }}>
+                    {q.number || "—"}
+                  </span>
+                  <span style={{ flex: 1, fontSize: 15, color: "var(--text)", fontWeight: 600 }}>{q.text}</span>
+                  {q.marks > 0 && (
+                    <span style={{ fontSize: 13.5, color: "var(--muted-2)", fontWeight: 700, whiteSpace: "nowrap" }}>
+                      {q.marks} marks
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
+      </div>
 
       <div style={{ marginTop: 22, borderTop: "2px solid var(--divider)", paddingTop: 16 }}>
         <div style={{ fontSize: 13.5, fontWeight: 800, color: "var(--label)", marginBottom: 10 }}>

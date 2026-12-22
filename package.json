@@ -8,9 +8,10 @@
     "build": "vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "test": "node api/_data.test.js && node tests/prompts.test.js",
+    "test": "node api/_data.test.js && node tests/prompts.test.js && node scripts/worksheet-eval.mjs --self-test",
     "test:prompts:update": "node tests/prompts.test.js --update",
-    "eval": "node scripts/prompt-eval.mjs"
+    "eval": "node scripts/prompt-eval.mjs",
+    "eval:worksheets": "node scripts/worksheet-eval.mjs"
   },
   "dependencies": {
     "pg": "^8.23.1",

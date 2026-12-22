@@ -1,0 +1,19 @@
+{
+  "pdf": "biology-cell-transport.pdf",
+  "note": "Two-part question 4, and questions that look like definitions rather than instructions. The header, instructions and part headings are not questions.",
+  "questions": [
+    { "number": "1", "text": "Define diffusion.", "marks": 2 },
+    { "number": "2", "text": "Define osmosis, and state how it differs from diffusion.", "marks": 3 },
+    { "number": "3", "text": "Name the process by which a cell moves a substance against its concentration gradient.", "marks": 1 },
+    { "number": "4 (a)", "text": "A potato cylinder is placed in distilled water and gains mass. Explain why.", "marks": 3 },
+    { "number": "4 (b)", "text": "Predict what would happen to an identical cylinder placed in a concentrated sugar solution.", "marks": 2 },
+    { "number": "5", "text": "Red blood cells burst when placed in distilled water, but plant cells do not. Explain the difference.", "marks": 4 },
+    { "number": "6", "text": "Describe one way the small intestine is adapted for absorption, and explain how that adaptation helps.", "marks": 4 }
+  ],
+  "mustNotInclude": [
+    { "text": "Work alone", "trap": "an instruction, not a question" },
+    { "text": "Write in full sentences", "trap": "an instruction, not a question" },
+    { "text": "Part 1", "trap": "a section heading" },
+    { "text": "Delgado", "trap": "the teacher's name from the header" }
+  ]
+}

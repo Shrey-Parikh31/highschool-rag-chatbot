@@ -183,6 +183,7 @@ production without running a second process.
 | `DATABASE_URL` | no | Postgres for saved conversations. Unset means transcripts stay in `sessionStorage` and nothing else changes. |
 | `GEMINI_MODEL` | no | Defaults to `gemini-flash-lite-latest` (cheapest; see cost section). |
 | `GEMINI_FALLBACK_MODEL` | no | Defaults to `gemini-flash-latest`. Used when the primary is busy, out of quota, or refuses the request. |
+| `GEMINI_EXTRACT_MODEL` | no | Defaults to `gemini-flash-latest`. Reads worksheet PDFs, where Flash-Lite is measurably worse. |
 | `TEACHER_PASSCODE` | no | Shared staff passcode. Unset closes that route. |
 | `STAFF_EMAILS` | no | Comma-separated emails granted staff access when they sign in with Google. Unset or empty admits nobody. |
 | `GOOGLE_CLIENT_ID` | no | Server-side. The audience a Google ID token must carry. Unset means no token is accepted. |
@@ -255,6 +256,8 @@ constraint, not the token cost.
 | `npm test` | Access-control checks, plus the system prompt snapshots |
 | `npm run test:prompts:update` | Accepts a deliberate prompt change as the new baseline |
 | `npm run eval -- --remote <url>` | Asks the real model the fixed question set (costs money) |
+| `npm run eval:worksheets -- --remote <url>` | Scores worksheet extraction against the labelled sheets (costs money) |
+| `python3 scripts/make-worksheets.py` | Regenerates the test worksheet PDFs |
 | `node scripts/migrate.mjs` | Applies `db/*.sql` to `DATABASE_URL` |
 | `node scripts/publish-syllabi.mjs --remote <url>` | Uploads the syllabus PDFs to a deployment |
 | `npm run lint` | ESLint |
@@ -302,6 +305,43 @@ DOCX, TXT, MD or HTML file up to 4MB. Answers cite the document they came from.
 The same panel lists everything already uploaded for the chosen subject, with
 who can see it, and a **Remove** button. Removal deletes the indexed chunks too,
 so the document stops being cited immediately.
+
+### Reading a worksheet
+
+A teacher uploads a worksheet PDF and gets its questions back as a list:
+number, text and marks. `api/worksheet.js` sends the file to the model with a
+response **schema**, so the reply is constrained to that shape rather than
+politely asked for it, and the parse cannot trip over a chatty preamble.
+
+This is not retrieval. The PDF is read once and thrown away; nothing is indexed
+and nothing is stored, so examining a worksheet never turns it into something
+the assistant will quote at students. Uploading it for them is still
+`/api/upload`, deliberately a separate action.
+
+The hard part is not reading text off a page, it is deciding what counts as a
+question. A worksheet's header, its instructions, its section headings, its
+worked example and its marks column all read like content, and only some of it
+is something a student must answer.
+
+So that judgement is scored. `tests/worksheets/` holds worksheet PDFs beside
+hand-written answer keys, and `npm run eval:worksheets -- --remote <url>`
+reports recall, precision, F1 and marks accuracy, naming every question missed
+and every item invented. Each sheet also lists the specific traps it sets, so a
+failure reads "returned the worked example, which the sheet has already
+answered" rather than "precision 0.82".
+
+Matching allows rewording, because the model is asked for the question as
+printed and a collapsed line break is not a wrong answer. It compares in both
+directions: a one-directional check lets *"Define diffusion"* match *"Define
+osmosis, and state how it differs from diffusion"*, which contains every word of
+it and is a different question. `npm test` checks that scoring logic offline and
+for free; only the extraction itself costs anything.
+
+The sheets are generated rather than real, which is worth naming: the same
+person wrote the worksheet and its answer key. What keeps the test meaningful is
+that the difficulty sits in the layout and the model's reading of it, not in the
+labels. Swap in real worksheets whenever the school provides them; the eval
+reads whatever PDF and key pairs it finds in that folder.
 
 ### Chat history
 

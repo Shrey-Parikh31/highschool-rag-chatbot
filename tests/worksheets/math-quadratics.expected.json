@@ -1,0 +1,24 @@
+{
+  "pdf": "math-quadratics.pdf",
+  "note": "Question 4 is split across the page break. The worked example, the instructions, the section headings and the teacher's name all read like content and are not questions.",
+  "questions": [
+    { "number": "1 (a)", "text": "Factorise x2 + 7x + 12.", "marks": 2 },
+    { "number": "1 (b)", "text": "Hence solve x2 + 7x + 12 = 0.", "marks": 2 },
+    { "number": "2", "text": "Use the quadratic formula to solve 2x2 - 3x - 5 = 0, giving your answers to two decimal places.", "marks": 4 },
+    { "number": "3", "text": "The discriminant of a quadratic is -9. Explain what this tells you about its roots.", "marks": 3 },
+    { "number": "4", "text": "A ball is thrown so that its height in metres after t seconds is h = 20t - 5t2. Find the time at which it returns to the ground.", "marks": 5 },
+    { "number": "5 (a)", "text": "State the exact value of sin 30 degrees.", "marks": 1 },
+    { "number": "5 (b)", "text": "A right-angled triangle has a hypotenuse of 13 cm and one side of 5 cm. Find the remaining side.", "marks": 3 },
+    { "number": "6", "text": "Prove that sin2 A + cos2 A = 1 for any angle A.", "marks": 4 },
+    { "number": "", "text": "Find all values of A between 0 and 360 degrees for which tan A = 1.", "marks": 0 }
+  ],
+  "mustNotInclude": [
+    { "text": "Solve x2 - 5x + 6 = 0 by factorising", "trap": "the worked example, which the sheet has already answered" },
+    { "text": "Answer all questions in the space provided", "trap": "an instruction, not a question" },
+    { "text": "Show your working", "trap": "an instruction, not a question" },
+    { "text": "You may use a calculator", "trap": "an instruction, not a question" },
+    { "text": "Section A", "trap": "a section heading" },
+    { "text": "Okafor", "trap": "the teacher's name from the header" },
+    { "text": "Middletown High School", "trap": "the running page header" }
+  ]
+}

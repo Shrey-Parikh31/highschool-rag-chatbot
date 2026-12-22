@@ -8,7 +8,9 @@
     "build": "vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "test": "node api/_data.test.js"
+    "test": "node api/_data.test.js && node tests/prompts.test.js",
+    "test:prompts:update": "node tests/prompts.test.js --update",
+    "eval": "node scripts/prompt-eval.mjs"
   },
   "dependencies": {
     "react": "^19.2.0",

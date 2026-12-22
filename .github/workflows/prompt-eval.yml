@@ -1,0 +1,59 @@
+# Behavioural prompt regression. Deliberately NOT part of ci.yml.
+#
+# Every case is a billed model call against the live deployment, and the Gemini
+# free tier allows 20 requests per day per model, so running this on every push
+# would exhaust the students' quota and spend the project's prepaid balance on
+# CI. It runs on demand, and automatically only when a file that can actually
+# change the model's behaviour is touched on main.
+name: Prompt regression (live)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Deployment to test
+        default: https://highschool-rag-chatbot.vercel.app
+      max:
+        description: Hard cap on billed model calls
+        default: "12"
+  push:
+    branches: [main]
+    paths:
+      - api/_data.js
+      - api/chat.js
+      - api/_stores.js
+      - tests/prompt-cases.json
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      # Skip rather than fail when the secret is absent: a fork's pull request
+      # has no access to it, and a red tick there would be noise, not a finding.
+      - name: Check for credentials
+        id: creds
+        env:
+          PASSCODE: ${{ secrets.TEACHER_PASSCODE }}
+        run: |
+          if [ -z "$PASSCODE" ]; then
+            echo "TEACHER_PASSCODE is not set, so the staff-access cases cannot run."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Ask the real model the fixed question set
+        if: steps.creds.outputs.ready == 'true'
+        env:
+          TEACHER_PASSCODE: ${{ secrets.TEACHER_PASSCODE }}
+        run: |
+          node scripts/prompt-eval.mjs \
+            --remote "${{ inputs.target || 'https://highschool-rag-chatbot.vercel.app' }}" \
+            --max "${{ inputs.max || '12' }}"

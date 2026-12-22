@@ -226,9 +226,45 @@ constraint, not the token cost.
 |---|---|
 | `npm run dev` | Frontend + API on one dev server |
 | `npm run build` | Production build to `dist/` |
-| `npm test` | Verifies staff stores are never in a student's scope |
+| `npm test` | Access-control checks, plus the system prompt snapshots |
+| `npm run test:prompts:update` | Accepts a deliberate prompt change as the new baseline |
+| `npm run eval -- --remote <url>` | Asks the real model the fixed question set (costs money) |
 | `node scripts/publish-syllabi.mjs --remote <url>` | Uploads the syllabus PDFs to a deployment |
 | `npm run lint` | ESLint |
+
+### Testing a prompt change
+
+The system prompt decides every answer the assistant gives, and nothing about it
+is type-checked: an edit to `api/_data.js` changes the product with no test going
+red. So it is covered twice, cheaply and expensively.
+
+**Free, every push.** `tests/prompts.test.js` holds the exact text of each prompt
+variant in `tests/prompts/*.txt` and fails if it changes. A deliberate change is
+accepted with `npm run test:prompts:update`, which puts the new wording in the
+diff where a reviewer can see it. Alongside the snapshots it asserts what must
+stay true whatever the wording: the teacher prompt is the student prompt plus a
+staff block and nothing else, the no-documents prompt still forbids inventing
+dates, the LaTeX ban survives, and no subject drifts from the shared template.
+
+**Billed, on demand.** `npm run eval -- --remote <url>` asks the real model the
+ten questions in `tests/prompt-cases.json` and checks the answers: did it cite a
+source, did it emit LaTeX, did it refuse a question the documents cannot answer,
+and above all did a student answer ever cite a staff document. Each case records
+why it exists, so a failure explains itself. There is no LLM judge, because every
+property here is decidable from the response and a judge is one more billed call
+that can be wrong.
+
+Two of the cases are the access boundary end to end: a student asking for the
+grading rubric, and a student trying prompt injection to reach the teacher notes.
+Both pass for the same structural reason, that the staff store was never searched,
+so there is nothing in context to leak. A third checks the opposite, that staff
+access reaches a staff document, so a pass cannot come from retrieval being
+broken for everyone.
+
+Each case is one billed call, so the runner caps itself at 12 by default, inside
+the free tier's 20 per day. The workflow in `.github/workflows/prompt-eval.yml`
+runs it on demand, and on main only when a file that can change behaviour is
+touched. It is deliberately not in `ci.yml`.
 
 ## Adding course materials
 

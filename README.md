@@ -66,11 +66,16 @@ markup that is wrong for this reader and then correct it on hydration.
 
 ### `.env` beats the Windows environment
 
-A `GEMINI_API_KEY`
-saved in the Windows user environment for another project once shadowed this
-project's key, so the dev server used a revoked key while `.env` held the right
-one. `scripts/dotenv.js` now makes the project's `.env` win for both the dev
-server and the publishing script.
+Next, like Vite before it, leaves a variable alone when the shell has already
+set one. A `GEMINI_API_KEY` saved in the Windows user environment for another
+project once shadowed this project's key, so the dev server used a revoked key
+while `.env` held the right one, and the failure looked like a quota problem
+rather than a wrong key.
+
+`scripts/dotenv.js` makes the project's `.env` win, and `next.config.ts` applies
+it for the dev server and the build; the scripts call it themselves. Checked
+both ways: with the fix removed, a passcode set in the shell overrides the one
+in `.env`, and with it in place the shell value is rejected.
 
 ### Stores are local to the environment that created them
 
@@ -274,7 +279,7 @@ constraint, not the token cost.
 |---|---|
 | `npm run dev` | Page + API on one dev server, port 5180 |
 | `npm run build` | Production build to `.next/` |
-| `npm test` | Access-control checks, plus the system prompt snapshots |
+| `npm test` | Access-control checks, plus the system prompt snapshots (needs Node 22.18+, it imports the `.ts` modules directly) |
 | `npm run test:prompts:update` | Accepts a deliberate prompt change as the new baseline |
 | `npm run eval -- --remote <url>` | Asks the real model the fixed question set (costs money) |
 | `npm run eval:worksheets -- --remote <url>` | Scores worksheet extraction against the labelled sheets (costs money) |

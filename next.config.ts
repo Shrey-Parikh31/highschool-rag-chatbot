@@ -33,13 +33,20 @@ const nextConfig: NextConfig = {
   // Lambda. Vercel ignores it and builds its own way, so this is free there.
   output: "standalone",
 
-  // The Google client id is not a secret: it ships in the page either way. This
-  // mapping means one variable to set rather than a public copy of a private
-  // one, and no silent drift between the id the browser uses and the audience
-  // the server pins tokens to in lib/auth.ts.
+  // The Google client id is not a secret: it ships in the page either way. So
+  // setting GOOGLE_CLIENT_ID alone is enough, and the browser copy is derived
+  // from it, which keeps the id the button uses and the audience lib/auth.ts
+  // pins tokens to from drifting apart.
+  //
+  // An explicitly set NEXT_PUBLIC_ value wins. Without that precedence this
+  // block would overwrite one, so a deployment with only the public name set
+  // would render no sign-in button while the dashboard showed the variable
+  // present, which is a horrible thing to debug.
   env: {
-    NEXT_PUBLIC_GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID ?? "",
-    NEXT_PUBLIC_MS_CLIENT_ID: process.env.MS_CLIENT_ID ?? "",
+    NEXT_PUBLIC_GOOGLE_CLIENT_ID:
+      process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || process.env.GOOGLE_CLIENT_ID || "",
+    NEXT_PUBLIC_MS_CLIENT_ID:
+      process.env.NEXT_PUBLIC_MS_CLIENT_ID || process.env.MS_CLIENT_ID || "",
   },
 };
 

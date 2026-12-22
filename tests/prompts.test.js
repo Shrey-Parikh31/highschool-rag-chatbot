@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildSystemPrompt, SUBJECT_NAMES, isSubject } from "../api/_data.js";
+import { buildSystemPrompt, SUBJECT_NAMES, isSubject } from "../lib/data.ts";
 
 const DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "prompts");
 const update = process.argv.includes("--update");

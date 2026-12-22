@@ -1,15 +1,16 @@
-// Run: node api/_data.test.js
+// Run: node tests/access.test.js
 //
 // Guards the access boundary. Under RAG the boundary moved from "what is pasted
 // into the prompt" to "which stores are searched", so that is what this checks:
 // a student request must never carry the staff store.
 import assert from "node:assert/strict";
-import { buildSystemPrompt, isSubject, SUBJECT_NAMES } from "./_data.js";
-import { storeLabel, SCOPES } from "./_stores.js";
-import { verifyRole, verifyPasscode, isStaffEmail, staffEmailFromToken, verifyGoogleToken } from "./_auth.js";
-import { ownsDocument } from "./documents.js";
-import { isAllowedType } from "./upload.js";
-import { SQL, dbEnabled } from "./_db.js";
+// Imports .ts directly: Node strips the types, so the tests run the same
+// modules the server does with no build step and no test runner.
+import { buildSystemPrompt, isSubject, SUBJECT_NAMES } from "../lib/data.ts";
+import { storeLabel, SCOPES } from "../lib/stores.ts";
+import { verifyRole, verifyPasscode, isStaffEmail, staffEmailFromToken, verifyGoogleToken } from "../lib/auth.ts";
+import { ownsDocument, isAllowedType } from "../lib/files.ts";
+import { SQL, dbEnabled } from "../lib/db.ts";
 
 // ── Subject validation ────────────────────────────────────────────────
 // "__proto__" resolves to Object.prototype on a plain lookup, which is truthy
@@ -152,7 +153,9 @@ assert.equal(isStaffEmail(who.email), false, "a student identity must not be sta
 
 // ── The role for a whole request ─────────────────────────────
 process.env.TEACHER_PASSCODE = "teacher_3106";
-const req = (headers) => ({ headers });
+// A real Request, not a stub object: verifyRole now reads a Headers, and a
+// plain object that merely looks like one would let a signature change through.
+const req = (headers) => new Request("https://example.test/api/chat", { headers });
 stubTokenInfo(GOOD);
 assert.equal(await verifyRole(req({}), "teacher_3106"), "teacher", "body passcode");
 assert.equal(await verifyRole(req({ "x-teacher-passcode": "teacher_3106" })), "teacher", "header passcode");

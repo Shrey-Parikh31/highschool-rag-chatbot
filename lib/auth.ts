@@ -15,12 +15,13 @@
 //
 // Signing in with Google still does not by itself grant anything: the email
 // has to be on the list. Students sign in with exactly the same button.
+import type { Identity, Role } from "./types";
 
 const TOKENINFO = "https://oauth2.googleapis.com/tokeninfo";
 const ISSUERS = new Set(["accounts.google.com", "https://accounts.google.com"]);
 
-/** @returns {Set<string>} lowercased staff emails. Blank input means an empty set. */
-export function parseStaffEmails(raw) {
+/** Lowercased staff emails. Blank input means an empty set. */
+export function parseStaffEmails(raw: unknown): Set<string> {
   return new Set(
     String(raw ?? "")
       .split(/[,;\s]+/)
@@ -34,14 +35,14 @@ export function parseStaffEmails(raw) {
  * An empty or unset list means NOBODY, which is the whole point: the failure
  * mode of an allowlist is defaulting to "allow" when it is not configured.
  */
-export function isStaffEmail(email, raw = process.env.STAFF_EMAILS) {
+export function isStaffEmail(email: unknown, raw: unknown = process.env.STAFF_EMAILS): boolean {
   if (typeof email !== "string" || !email.includes("@")) return false;
   const allow = parseStaffEmails(raw);
   return allow.size > 0 && allow.has(email.trim().toLowerCase());
 }
 
 /** Exact match against the server's passcode, and never a match when unset. */
-export function verifyPasscode(passcode) {
+export function verifyPasscode(passcode: unknown): boolean {
   const expected = process.env.TEACHER_PASSCODE;
   return Boolean(expected) && passcode === expected;
 }
@@ -50,7 +51,17 @@ export function verifyPasscode(passcode) {
 // one would put a Google round trip in front of every message. Keyed on the
 // token itself, so a different token is a different entry and nothing is
 // shared between users. Only verified identities are cached, never refusals.
-const verified = new Map();
+const verified = new Map<string, { identity: Identity; until: number }>();
+
+interface TokenInfo {
+  aud?: string;
+  iss?: string;
+  sub?: string;
+  name?: string;
+  email?: string;
+  email_verified?: string | boolean;
+  exp?: string;
+}
 
 /**
  * Verify a Google ID token and return who it belongs to, or null.
@@ -65,10 +76,8 @@ const verified = new Map();
  * no hand-rolled RS256 verification, which is exactly where this kind of code
  * goes quietly wrong. Move to local JWKS validation if this ever serves enough
  * traffic for the round trip to matter.
- *
- * @returns {Promise<{sub: string, email: string, name: string}|null>}
  */
-export async function verifyGoogleToken(token) {
+export async function verifyGoogleToken(token: unknown): Promise<Identity | null> {
   const clientId = process.env.GOOGLE_CLIENT_ID;
   // No client id means no expected audience, and a token we cannot pin to this
   // app is a token from some other app. Refuse rather than accept.
@@ -85,14 +94,14 @@ export async function verifyGoogleToken(token) {
     for (const [k, v] of verified) if (v.until <= now) verified.delete(k);
   }
 
-  let claims;
+  let claims: TokenInfo;
   try {
     const res = await fetch(`${TOKENINFO}?id_token=${encodeURIComponent(token)}`, {
       signal: AbortSignal.timeout(5000),
     });
     // 400 is Google's answer for a forged, malformed or expired token.
     if (!res.ok) return null;
-    claims = await res.json();
+    claims = (await res.json()) as TokenInfo;
   } catch {
     // Unreachable or slow. Fail closed; the passcode route still works.
     return null;
@@ -103,13 +112,13 @@ export async function verifyGoogleToken(token) {
   // come back perfectly verified, so comparing aud is what stops someone
   // signing in to their own app and presenting that token here.
   if (claims.aud !== clientId) return null;
-  if (!ISSUERS.has(claims.iss)) return null;
+  if (!claims.iss || !ISSUERS.has(claims.iss)) return null;
   // Strings, not booleans: this endpoint returns everything as text.
   if (String(claims.email_verified) !== "true") return null;
   if (typeof claims.sub !== "string" || !claims.sub) return null;
   if (typeof claims.email !== "string" || !claims.email.includes("@")) return null;
 
-  const identity = { sub: claims.sub, email: claims.email, name: claims.name || claims.email };
+  const identity: Identity = { sub: claims.sub, email: claims.email, name: claims.name || claims.email };
   const expSeconds = Number(claims.exp) * 1000;
   const until = Math.min(expSeconds || 0, now + 5 * 60 * 1000);
   if (until > now) verified.set(token, { identity, until });
@@ -117,23 +126,24 @@ export async function verifyGoogleToken(token) {
 }
 
 /** The verified email behind a token, but only when it is on the staff list. */
-export async function staffEmailFromToken(token) {
+export async function staffEmailFromToken(token: unknown): Promise<string | null> {
   const identity = await verifyGoogleToken(token);
   return identity && isStaffEmail(identity.email) ? identity.email : null;
 }
 
 /** Who sent this request, if they proved it. Null for guest and demo sign-ins. */
-export const identify = (req) => verifyGoogleToken(req?.headers?.["x-google-id-token"]);
+export const identify = (req: Request): Promise<Identity | null> =>
+  verifyGoogleToken(req.headers.get("x-google-id-token"));
 
 /**
  * The role for one request. Passcode first because it is free and local; the
  * token is only checked when the passcode is absent or wrong.
  *
- * @param req            the incoming request, for its headers.
- * @param bodyPasscode   passcode from a JSON body, for routes that send it there.
+ * @param req          the incoming request, for its headers.
+ * @param bodyPasscode passcode from a JSON body, for routes that send it there.
  */
-export async function verifyRole(req, bodyPasscode) {
-  const passcode = bodyPasscode ?? req?.headers?.["x-teacher-passcode"];
+export async function verifyRole(req: Request, bodyPasscode?: unknown): Promise<Role> {
+  const passcode = bodyPasscode ?? req.headers.get("x-teacher-passcode");
   if (verifyPasscode(passcode)) return "teacher";
-  return (await staffEmailFromToken(req?.headers?.["x-google-id-token"])) ? "teacher" : "student";
+  return (await staffEmailFromToken(req.headers.get("x-google-id-token"))) ? "teacher" : "student";
 }

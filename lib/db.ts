@@ -5,21 +5,22 @@
 // database up should get a working study assistant, not an error page.
 //
 // Every statement that touches a conversation or a message is scoped by
-// user_id, including the ones that look up a conversation by its own id. The
+// user_id, including the ones that look a conversation up by its own id. The
 // id comes from the client, so without that scope a student could read someone
 // else's chat by guessing a number. The SQL is exported rather than inlined so
 // that invariant can be asserted in the tests.
 import pg from "pg";
+import type { ConversationSummary, Identity, Message, Role, SavedConversation } from "./types";
 
-export const dbEnabled = () => Boolean(process.env.DATABASE_URL);
+export const dbEnabled = (): boolean => Boolean(process.env.DATABASE_URL);
 
-let pool = null;
-function db() {
+let pool: pg.Pool | null = null;
+function db(): pg.Pool {
   if (!pool) {
     pool = new pg.Pool({
       connectionString: process.env.DATABASE_URL,
-      // One connection per warm serverless instance. Postgres counts
-      // connections, and a function that scales out will happily open hundreds.
+      // One connection per warm instance. Postgres counts connections, and a
+      // function that scales out will happily open hundreds.
       max: 1,
       idleTimeoutMillis: 10_000,
       connectionTimeoutMillis: 5_000,
@@ -86,20 +87,30 @@ export const SQL = {
 
   deleteConversation: `
     delete from conversations where id = $2 and user_id = $1 returning id`,
-};
+} as const;
 
 /** The row id for a verified Google identity, creating the account if new. */
-export async function upsertUser({ sub, email, name }, role) {
-  const { rows } = await db().query(SQL.upsertUser, [sub, email || "", name || "Student", role === "teacher" ? "teacher" : "student"]);
-  return rows[0].id;
+export async function upsertUser({ sub, email, name }: Identity, role: Role): Promise<string> {
+  const { rows } = await db().query<{ id: string }>(SQL.upsertUser, [
+    sub,
+    email || "",
+    name || "Student",
+    role === "teacher" ? "teacher" : "student",
+  ]);
+  return rows[0]!.id;
 }
 
 /** Conversations for one subject, newest first, for an "earlier chats" list. */
-export async function listConversations(userId, subjectId) {
-  const { rows } = await db().query(SQL.listConversations, [userId, subjectId]);
+export async function listConversations(userId: string, subjectId: string): Promise<ConversationSummary[]> {
+  const { rows } = await db().query<{
+    id: string;
+    updated_at: Date;
+    message_count: string;
+    opener: string | null;
+  }>(SQL.listConversations, [userId, subjectId]);
   return rows.map((r) => ({
     id: String(r.id),
-    updatedAt: r.updated_at,
+    updatedAt: new Date(r.updated_at).toISOString(),
     messageCount: Number(r.message_count),
     opener: r.opener || "",
   }));
@@ -109,21 +120,25 @@ export async function listConversations(userId, subjectId) {
  * One conversation's messages, in the shape the UI already uses.
  * @param conversationId null for "whichever this user had open last".
  */
-export async function loadConversation(userId, subjectId, conversationId = null) {
+export async function loadConversation(
+  userId: string,
+  subjectId: string,
+  conversationId: string | null = null
+): Promise<SavedConversation | null> {
   let id = conversationId;
   if (!id) {
-    const { rows } = await db().query(SQL.latestConversation, [userId, subjectId]);
+    const { rows } = await db().query<{ id: string }>(SQL.latestConversation, [userId, subjectId]);
     if (!rows.length) return null;
-    id = rows[0].id;
+    id = rows[0]!.id;
   }
-  const { rows } = await db().query(SQL.messages, [userId, id]);
+  const { rows } = await db().query<{ sender: string; body: string; sources: unknown }>(SQL.messages, [userId, id]);
   if (!rows.length) return null;
   return {
     id: String(id),
-    messages: rows.map((r) => ({
+    messages: rows.map((r): Message => ({
       from: r.sender === "user" ? "user" : "bot",
       text: r.body,
-      ...(Array.isArray(r.sources) && r.sources.length ? { sources: r.sources } : {}),
+      ...(Array.isArray(r.sources) && r.sources.length ? { sources: r.sources as string[] } : {}),
     })),
   };
 }
@@ -133,24 +148,28 @@ export async function loadConversation(userId, subjectId, conversationId = null)
  * One transaction: a question stored without its answer would reopen as a
  * conversation that appears to have been ignored.
  *
- * @param turns [{ from, text, sources? }, ...]
- * @returns {Promise<string>} the conversation id, new or reused.
+ * @returns the conversation id, new or reused.
  */
-export async function appendTurn(userId, subjectId, conversationId, turns) {
+export async function appendTurn(
+  userId: string,
+  subjectId: string,
+  conversationId: string | null,
+  turns: Message[]
+): Promise<string> {
   const client = await db().connect();
   try {
     await client.query("begin");
 
-    let id = null;
+    let id: string | null = null;
     if (conversationId) {
       // Silently starts a new conversation when the id is not this user's,
       // rather than writing into somebody else's.
-      const { rows } = await client.query(SQL.touchConversation, [userId, conversationId, subjectId]);
+      const { rows } = await client.query<{ id: string }>(SQL.touchConversation, [userId, conversationId, subjectId]);
       id = rows[0]?.id ?? null;
     }
     if (!id) {
-      const { rows } = await client.query(SQL.newConversation, [userId, subjectId]);
-      id = rows[0].id;
+      const { rows } = await client.query<{ id: string }>(SQL.newConversation, [userId, subjectId]);
+      id = rows[0]!.id;
     }
 
     for (const t of turns) {
@@ -173,7 +192,7 @@ export async function appendTurn(userId, subjectId, conversationId, turns) {
 }
 
 /** Forget one conversation. Not this user's means nothing happens. */
-export async function deleteConversation(userId, conversationId) {
+export async function deleteConversation(userId: string, conversationId: string): Promise<boolean> {
   const { rows } = await db().query(SQL.deleteConversation, [userId, conversationId]);
   return rows.length > 0;
 }

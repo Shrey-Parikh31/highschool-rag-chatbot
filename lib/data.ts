@@ -3,6 +3,7 @@
 // Course content used to be hardcoded here and pasted into the prompt. It now
 // lives in Gemini File Search Stores as uploaded documents, so this file only
 // knows which subjects exist and how the assistant should behave.
+import type { Role } from "./types";
 
 export const SUBJECT_NAMES = {
   math: "Mathematics",
@@ -17,11 +18,15 @@ export const SUBJECT_NAMES = {
   french: "French",
   art: "Visual Arts",
   pe: "Physical Education",
-};
+} as const;
 
-export function isSubject(subjectId) {
+/** A subject id the server will serve. Narrowed from `string` by isSubject. */
+export type SubjectId = keyof typeof SUBJECT_NAMES;
+
+export function isSubject(subjectId: unknown): subjectId is SubjectId {
   // Object.hasOwn, not a truthiness check: SUBJECT_NAMES["__proto__"] would
-  // otherwise return Object.prototype and sail past the guard.
+  // otherwise return Object.prototype and sail past the guard. TypeScript does
+  // not help here, because the value arrives as JSON from the network.
   return typeof subjectId === "string" && Object.hasOwn(SUBJECT_NAMES, subjectId);
 }
 
@@ -30,7 +35,7 @@ export function isSubject(subjectId) {
  * @param subjectId validated subject id.
  * @param hasDocs   whether any store was found for this subject.
  */
-export function buildSystemPrompt(role, subjectId, hasDocs) {
+export function buildSystemPrompt(role: Role, subjectId: unknown, hasDocs: boolean): string | null {
   if (!isSubject(subjectId)) return null;
   const name = SUBJECT_NAMES[subjectId];
   // Without this the model reads every date in the syllabus as still to come,

@@ -7,8 +7,8 @@ additionally see class performance data.
 Other projects: [rbac-rag-assistant](https://github.com/Shrey-Parikh31/rbac-rag-assistant) ·
 [drivescore-cloud](https://github.com/Shrey-Parikh31/drivescore-cloud)
 
-Built with React + Vite. Answers come from Google Gemini, called from a
-serverless function so the API key never reaches the browser.
+Built with Next.js (App Router) and TypeScript. Answers come from Google
+Gemini, called from a route handler so the API key never reaches the browser.
 
 ## Architecture
 
@@ -16,13 +16,13 @@ Retrieval-augmented: answers come from documents uploaded by staff, not from
 anything hardcoded.
 
 ```
-Browser (src/App.jsx)          no key, no course data, no staff data
+Browser (components/StudyHub.tsx)   no key, no course data, no staff data
       |  POST /api/chat    { subjectId, messages, teacherPasscode }
       |  POST /api/upload  file as raw body, passcode in a header   (staff only)
       v
-Serverless functions (api/)            the only readers of GEMINI_API_KEY
-      |  verify the passcode  -> role
-      |  pick which stores that role may search   (api/_stores.js)
+Route handlers (app/api/*/route.ts)    the only readers of GEMINI_API_KEY
+      |  verify the credential  -> role                   (lib/auth.ts)
+      |  pick which stores that role may search           (lib/stores.ts)
       v
 Gemini File Search Stores              chunking, embedding and retrieval
       |  <subject>--shared   syllabus, deadlines      students + staff
@@ -42,9 +42,31 @@ There is no schema to migrate either: a store's `displayName` is the registry.
 Stores are named `<subjectId>--<scope>`, so finding the right one is a list
 call, not a database lookup.
 
+### Why Next.js and TypeScript
+
+The first version was React on Vite with Vercel's `api/*.js` functions. The
+move changed three things that were worth changing:
+
+- **One framework, one deploy target.** The page and its API are the same
+  project, which is what makes the AWS deploy below possible at all: a
+  standalone Next build runs anywhere Node runs, where `api/*.js` was a Vercel
+  convention.
+- **Types across the boundary.** The chat endpoint writes NDJSON that the
+  browser parses. Both ends now import the same `ChatEvent` union from
+  `lib/types.ts`, so a renamed field is a compile error rather than a blank
+  reply.
+- **Fonts are self-hosted.** `next/font` downloads Nunito and Fredoka at build
+  time. The old build fetched them from Google on every visit: a render-blocking
+  third-party request on a page used by children.
+
+The app itself is mounted with `ssr: false` (see `components/AppShell.tsx`).
+Everything on it comes from the browser, the theme, the signed-in user, the open
+transcript and the reader's clock, so server-rendering it would only produce
+markup that is wrong for this reader and then correct it on hydration.
+
 ### `.env` beats the Windows environment
 
-Vite's `loadEnv` lets an OS-level variable override `.env`. A `GEMINI_API_KEY`
+A `GEMINI_API_KEY`
 saved in the Windows user environment for another project once shadowed this
 project's key, so the dev server used a revoked key while `.env` held the right
 one. `scripts/dotenv.js` now makes the project's `.env` win for both the dev
@@ -79,7 +101,7 @@ thing, because that also goes through the deployment.
 
 ### Why the key is not in the frontend
 
-Vite compiles any `VITE_`-prefixed variable directly into the JavaScript bundle.
+Next compiles any `NEXT_PUBLIC_`-prefixed variable directly into the JavaScript bundle.
 A key placed there is public the moment the site is deployed, visible in
 DevTools and in the built files. Every secret therefore lives server-side, and
 the browser only ever talks to `/api/chat`.
@@ -87,7 +109,7 @@ the browser only ever talks to `/api/chat`.
 ### How teacher access actually works
 
 Role is **not** decided by the client. The UI's Student/Teacher pill is a
-request; `api/_auth.js` decides the answer on every call and serves the student
+request; `lib/auth.ts` decides the answer on every call and serves the student
 scope unless the request proves staff access. There are two ways to prove it:
 
 | Credential | Header | Granted when |
@@ -132,7 +154,7 @@ passcode box is offered again.
 
 ### Signing in is identity, not permission
 
-`src/auth.jsx` adds a sign-in page: Google, Microsoft, a demo email, or guest.
+`components/auth.tsx` adds a sign-in page: Google, Microsoft, a demo email, or guest.
 Signing in says who is at the keyboard. It does not say what they may read.
 
 A Google sign-in does now reach the server, because its token is how a teacher
@@ -146,10 +168,10 @@ one, that button is left out of the page rather than offered and broken.
 
 | Provider | Variable | Where to create it |
 |---|---|---|
-| Google | `VITE_GOOGLE_CLIENT_ID` | <https://console.cloud.google.com/apis/credentials> > Create credentials > OAuth client ID > Web application. Add your site to **Authorised JavaScript origins**. |
-| Microsoft | `VITE_MS_CLIENT_ID` | <https://portal.azure.com> > App registrations > New registration > platform **Single-page application**, then tick **ID tokens**. |
+| Google | `GOOGLE_CLIENT_ID` | <https://console.cloud.google.com/apis/credentials> > Create credentials > OAuth client ID > Web application. Add your site to **Authorised JavaScript origins**. |
+| Microsoft | `MS_CLIENT_ID` | <https://portal.azure.com> > App registrations > New registration > platform **Single-page application**, then tick **ID tokens**. |
 
-Google needs its client id **twice**: `VITE_GOOGLE_CLIENT_ID` for the browser
+Google used to need its client id **twice**: `NEXT_PUBLIC_GOOGLE_CLIENT_ID` for the browser
 to start the flow, and `GOOGLE_CLIENT_ID` server-side as the audience a token
 must match. They are the same value; only the second is a security control, and
 the first is public by definition.
@@ -158,7 +180,7 @@ the first is public by definition.
 
 Light, dark and system, switched in the top bar and remembered in
 `localStorage`. Every colour in `App.jsx` resolves through a CSS custom
-property, so the two themes are one source of truth; `index.html` applies the
+property, so the two themes are one source of truth; `app/layout.tsx` applies the
 saved choice before first paint so a dark-mode user never sees a white flash.
 
 ## Local setup
@@ -171,8 +193,8 @@ npm run dev
 
 Get a free key at <https://aistudio.google.com/apikey>.
 
-`npm run dev` serves the frontend *and* mounts `api/chat.js` on the same dev
-server (see the `devApi` plugin in `vite.config.js`), so local behaviour matches
+`npm run dev` serves the page *and* its route handlers on the same dev server,
+which Next does by default with no plugin, so local behaviour matches
 production without running a second process.
 
 ## Environment variables
@@ -187,8 +209,7 @@ production without running a second process.
 | `TEACHER_PASSCODE` | no | Shared staff passcode. Unset closes that route. |
 | `STAFF_EMAILS` | no | Comma-separated emails granted staff access when they sign in with Google. Unset or empty admits nobody. |
 | `GOOGLE_CLIENT_ID` | no | Server-side. The audience a Google ID token must carry. Unset means no token is accepted. |
-| `VITE_GOOGLE_CLIENT_ID` | no | The same value, for the browser. Public by design; the button appears only once this is set. |
-| `VITE_MS_CLIENT_ID` | no | Microsoft sign-in. Identity only, never verified server-side. |
+| `MS_CLIENT_ID` | no | Microsoft sign-in. Identity only, never verified server-side. |
 
 ### On keeping models current
 
@@ -198,7 +219,7 @@ development `gemini-2.5-flash` was rejected with *"no longer available to new
 users"*. An alias keeps working; a pinned id becomes a maintenance chore.
 
 The free tier also returns intermittent `503 UNAVAILABLE` under load, so
-`api/chat.js` retries once and then fails over to the secondary model.
+`app/api/chat/route.ts` retries once and then fails over to the secondary model.
 
 ### What it costs
 
@@ -213,7 +234,7 @@ chunks) and ~240 output tokens.
 Indexing an uploaded document costs $0.15 per 1M tokens, so a 10-page syllabus
 is well under a cent, one-off.
 
-Cost controls in `api/chat.js`:
+Cost controls in `app/api/chat/route.ts`:
 
 - Only the last 12 messages are sent, so a long session costs the same per turn
   as a short one. History was the only unbounded term.
@@ -240,7 +261,7 @@ The Gemini free tier allows **20 requests per day, per model, per project**
 and test, but not enough for a classroom; one student can exhaust it.
 
 Because the cap is *per model*, the primary/fallback pair gives roughly double
-the daily budget, and `api/chat.js` fails over immediately on a 429 rather than
+the daily budget, and `app/api/chat/route.ts` fails over immediately on a 429 rather than
 retrying a model whose quota is already gone.
 
 For real use, enable billing on the Google Cloud project behind the API key.
@@ -251,8 +272,8 @@ constraint, not the token cost.
 
 | Command | What it does |
 |---|---|
-| `npm run dev` | Frontend + API on one dev server |
-| `npm run build` | Production build to `dist/` |
+| `npm run dev` | Page + API on one dev server, port 5180 |
+| `npm run build` | Production build to `.next/` |
 | `npm test` | Access-control checks, plus the system prompt snapshots |
 | `npm run test:prompts:update` | Accepts a deliberate prompt change as the new baseline |
 | `npm run eval -- --remote <url>` | Asks the real model the fixed question set (costs money) |
@@ -265,7 +286,7 @@ constraint, not the token cost.
 ### Testing a prompt change
 
 The system prompt decides every answer the assistant gives, and nothing about it
-is type-checked: an edit to `api/_data.js` changes the product with no test going
+is type-checked: an edit to `lib/data.ts` changes the product with no test going
 red. So it is covered twice, cheaply and expensively.
 
 **Free, every push.** `tests/prompts.test.js` holds the exact text of each prompt
@@ -309,7 +330,7 @@ so the document stops being cited immediately.
 ### Reading a worksheet
 
 A teacher uploads a worksheet PDF and gets its questions back as a list:
-number, text and marks. `api/worksheet.js` sends the file to the model with a
+number, text and marks. `app/api/worksheet/route.ts` sends the file to the model with a
 response **schema**, so the reply is constrained to that shape rather than
 politely asked for it, and the parse cannot trip over a chatty preamble.
 
@@ -357,7 +378,7 @@ Conversations are also saved in Postgres, so they survive the tab closing and
 follow the student to another machine. `db/001_init.sql` has the schema, applied
 with `node scripts/migrate.mjs` (which prefers the unpooled connection string,
 because Neon's `DATABASE_URL` is PgBouncer in transaction mode and a migration
-wants a direct connection); `api/chats.js` is the endpoint and `api/_db.js`
+wants a direct connection); `app/api/chats/route.ts` is the endpoint and `lib/db.ts`
 the queries.
 
 Rows are keyed on Google's `sub`, the stable id for an account, read out of a
@@ -369,7 +390,7 @@ sign-ins therefore get no rows at all and keep the `sessionStorage` behaviour.
 A conversation id reaches the server from the browser, so **every** statement
 that touches a conversation or a message constrains `user_id` too, including the
 ones that look a conversation up by its own id. The SQL is exported from
-`api/_db.js` rather than inlined precisely so `npm test` can assert that, which
+`lib/db.ts` rather than inlined precisely so `npm test` can assert that, which
 catches the version of this bug that gets added six months from now.
 
 `users.last_seen_role` records what an account was last served as, so staff
@@ -408,24 +429,24 @@ uploaded.
 
 ## Deploying
 
-Vercel auto-detects Vite and serves `api/*.js` as functions, no config file
-needed. Set `GEMINI_API_KEY` and `TEACHER_PASSCODE` in the project's
+`vercel.json` pins the framework to `nextjs`, so the project's own preset does
+not decide it. Set `GEMINI_API_KEY` and `TEACHER_PASSCODE` in the project's
 Environment Variables. Never commit `.env`.
 
-`VITE_` variables behave differently from the rest: they are read at **build**
-time and baked into the bundle, not read per request. Adding
-`VITE_GOOGLE_CLIENT_ID` or `VITE_MS_CLIENT_ID` in the Vercel dashboard
-therefore changes nothing until the next deploy, so redeploy after setting
-them. The sign-in buttons are the quickest check: they stop saying "needs
-VITE_..." once a build has picked the ids up.
+The client ids behave differently from the rest: `next.config.ts` maps
+`GOOGLE_CLIENT_ID` and `MS_CLIENT_ID` into the bundle as `NEXT_PUBLIC_*`, which
+happens at **build** time, not per request. Adding or changing either in the
+Vercel dashboard therefore changes nothing until the next deploy, so redeploy
+after setting them. The sign-in buttons are the quickest check: they appear only
+once a build has picked the ids up.
 
 Both providers match the site's address exactly, so each needs its own entry
 per environment:
 
 | | Register this |
 |---|---|
-| Google, Authorised JavaScript origins | `https://highschool-rag-chatbot.vercel.app` and `http://localhost:5173` (no trailing slash, no path; add `http://localhost:5180` too if you use the Claude Code preview config) |
-| Microsoft, SPA redirect URIs | `https://highschool-rag-chatbot.vercel.app/` and `http://localhost:5173/` (trailing slash: the app sends `origin + pathname`) |
+| Google, Authorised JavaScript origins | `https://highschool-rag-chatbot.vercel.app` and `http://localhost:5180` (no trailing slash, no path) |
+| Microsoft, SPA redirect URIs | `https://highschool-rag-chatbot.vercel.app/` and `http://localhost:5180/` (trailing slash: the app sends `origin + pathname`) |
 
 Preview deployments get their own random hostname, which will not match either
 registration. Sign-in works on production and localhost; on a preview URL the

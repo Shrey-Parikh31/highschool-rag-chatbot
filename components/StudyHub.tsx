@@ -1,16 +1,44 @@
-// App.jsx, Middletown High academic assistant (frontend only).
+"use client";
+
+// Middletown High academic assistant, the whole browser side.
 //
-// The Gemini key lives ONLY on the server, in api/chat.js. Nothing secret is
-// imported here, because everything in this file ships to the browser.
+// The Gemini key lives ONLY on the server, in app/api/chat/route.ts. Nothing
+// secret is imported here, because everything in this file ships to the
+// browser: that is what the NEXT_PUBLIC_ prefix means, and why the Gemini key
+// never carries it.
 //
 //   npm install && npm run dev
 //
 // Requires GEMINI_API_KEY in .env (see .env.example).
+//
+// Mounted with ssr:false from components/AppShell.tsx, so every hook here may
+// touch window, document and storage in its initialiser without a guard.
 import { useState, useRef, useEffect } from "react";
 import Markdown from "react-markdown";
-import { useAuth, SignInPage, AccountChip } from "./auth.jsx";
+import { useAuth, SignInPage, AccountChip } from "@/components/auth";
+import type { SubjectId } from "@/lib/data";
+import type {
+  ChatEvent,
+  ChatReply,
+  ConversationSummary,
+  Message,
+  Role,
+  SavedConversation,
+  StaffCredentials,
+  StoredDocument,
+  WorksheetResult,
+} from "@/lib/types";
 
-const SUBJECTS = [
+/** One subject tile. `full` is the name the server knows it by. */
+interface Subject {
+  id: SubjectId;
+  name: string;
+  full: string;
+  icon: string;
+  color: string;
+}
+
+const SUBJECTS: Subject[] = [
   { id: "math",      name: "Math",         full: "Mathematics",        icon: "📐", color: "#4F46E5" },
   { id: "physics",   name: "Physics",      full: "Physics",            icon: "🔭", color: "#0891B2" },
   { id: "chemistry", name: "Chemistry",    full: "Chemistry",          icon: "⚗️", color: "#059669" },
@@ -29,7 +57,11 @@ const SUBJECTS = [
 // Tappable openers. A blank text box is the single biggest reason a student
 // closes the tab, so every chat starts with something concrete to press.
 // Shrey: tune the wording here, these should sound like your actual students.
-const STARTERS = {
+/** Named once: SUBJECTS is a literal here, but an indexed read is not provably
+ *  present, and this is used as the cheap staff-check subject in three places. */
+const FIRST_SUBJECT = SUBJECTS[0]!;
+
+const STARTERS: Record<string, string[]> = {
   math:      ["What's on the next exam?", "Explain quadratics simply", "I'm stuck on trigonometry"],
   physics:   ["What's due next?", "Explain Newton's laws simply", "Help me study kinematics"],
   english:   ["What's on the reading list?", "Explain the Macbeth themes", "How do I write a thesis?"],
@@ -53,7 +85,7 @@ const ANNOUNCEMENTS = [
 
 // Subject colours were chosen against a white page. On dark they read as mud,
 // so they are lifted towards white rather than maintained as a second palette.
-const lift = (hex, amount) =>
+const lift = (hex: string, amount: number): string =>
   "#" + (hex.match(/\w\w/g) || []).map((h) => {
     const v = parseInt(h, 16);
     return Math.round(v + (255 - v) * amount).toString(16).padStart(2, "0");
@@ -63,11 +95,13 @@ const lift = (hex, amount) =>
 // <html data-theme>, so the stylesheet only ever has to know light from dark.
 // index.html applies the stored choice before first paint, so there is no
 // white flash on the way into a dark room.
-const THEMES = [["light", "☀️", "Light"], ["dark", "🌙", "Dark"], ["system", "💻", "System"]];
+const THEMES = [["light", "☀️", "Light"], ["dark", "🌙", "Dark"], ["system", "💻", "System"]] as const;
+
+type ThemeChoice = "light" | "dark" | "system";
 
 function useTheme() {
-  const [choice, setChoice] = useState(() => {
-    try { return localStorage.getItem("theme") || "system"; } catch { return "system"; }
+  const [choice, setChoice] = useState<ThemeChoice>(() => {
+    try { return (localStorage.getItem("theme") as ThemeChoice) || "system"; } catch { return "system"; }
   });
   const [dark, setDark] = useState(() => document.documentElement.dataset.theme === "dark");
 
@@ -85,10 +119,11 @@ function useTheme() {
     return () => mq.removeEventListener("change", apply);
   }, [choice]);
 
-  return [choice, setChoice, dark];
+  // A tuple, so destructuring at the call site keeps all three types.
+  return [choice, setChoice, dark] as const;
 }
 
-function ThemeToggle({ choice, onChange }) {
+function ThemeToggle({ choice, onChange }: { choice: ThemeChoice; onChange: (c: ThemeChoice) => void }) {
   return (
     <div className="theme-toggle" role="radiogroup" aria-label="Color theme">
       {THEMES.map(([id, icon, label]) => (
@@ -122,7 +157,7 @@ const TIPS = [
  * silent circle gets ignored, and a tour nobody opens is worse than one
  * sentence that arrives by itself.
  */
-function HelperOrb({ onOpen, busy, showDot }) {
+function HelperOrb({ onOpen, busy, showDot }: { onOpen: () => void; busy: boolean; showDot: boolean }) {
   const [tip, setTip] = useState(-1);          // -1 = bubble hidden
   const [pinned, setPinned] = useState(false); // shown by us, not by a hover
   const [greeted, setGreeted] = useState(() => {
@@ -180,7 +215,7 @@ function greeting() {
  * passcode or a Google token whose email is on its staff list, so send whatever
  * this session has; neither one grants anything until the server says so.
  */
-const staffHeaders = (staff) => ({
+const staffHeaders = (staff?: StaffCredentials): Record<string, string> => ({
   ...(staff?.passcode ? { "x-teacher-passcode": staff.passcode } : {}),
   ...(staff?.idToken ? { "x-google-id-token": staff.idToken } : {}),
 });
@@ -193,21 +228,27 @@ const staffHeaders = (staff) => ({
  * streaming starts (bad subject, rate limit, quota) come back as an ordinary
  * JSON body with an error status instead, so both shapes are handled.
  */
-async function streamFromAI(messages, subjectId, staff, onDelta) {
+async function streamFromAI(
+  messages: Message[],
+  subjectId: string,
+  staff: StaffCredentials,
+  onDelta: (text: string) => void
+): Promise<ChatReply> {
   const res = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json", ...staffHeaders(staff) },
     body: JSON.stringify({ subjectId, messages, teacherPasscode: staff?.passcode }),
   });
   if (!res.ok || !(res.headers.get("content-type") || "").includes("ndjson")) {
-    const data = await res.json().catch(() => ({}));
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(data.error || `Request failed (${res.status})`);
   }
 
+  if (!res.body) throw new Error("The answer was cut off. Please try again.");
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
-  let done = null;
+  let done: ChatReply | null = null;
   for (;;) {
     const { value, done: finished } = await reader.read();
     if (finished) break;
@@ -217,7 +258,7 @@ async function streamFromAI(messages, subjectId, staff, onDelta) {
       const line = buf.slice(0, nl).trim();
       buf = buf.slice(nl + 1);
       if (!line) continue;
-      const evt = JSON.parse(line);
+      const evt = JSON.parse(line) as ChatEvent;
       if (evt.t === "delta") onDelta(evt.text);
       else if (evt.t === "error") throw new Error(evt.error);
       else if (evt.t === "done") done = evt;
@@ -235,21 +276,21 @@ async function streamFromAI(messages, subjectId, staff, onDelta) {
  * header and is re-verified on every request, this panel being on screen
  * grants nothing.
  */
-function TeacherUpload({ staff }) {
-  const [subjectId, setSubjectId] = useState(SUBJECTS[0].id);
-  const [scope, setScope]         = useState("shared");
+function TeacherUpload({ staff }: { staff: StaffCredentials }) {
+  const [subjectId, setSubjectId] = useState<SubjectId>(FIRST_SUBJECT.id);
+  const [scope, setScope]         = useState<"shared" | "staff">("shared");
   const [busy, setBusy]           = useState(false);
-  const [result, setResult]       = useState(null);
-  const [docs, setDocs]           = useState(null);   // null = loading
-  const [docsError, setDocsError] = useState(null);
-  const fileRef = useRef(null);
+  const [result, setResult]       = useState<{ ok: boolean; text: string } | null>(null);
+  const [docs, setDocs]           = useState<StoredDocument[] | null>(null);   // null = loading
+  const [docsError, setDocsError] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
   // Worksheet extraction is a separate job from uploading: the file is read by
   // the model and thrown away, never indexed, so it does not become something
   // the assistant will quote at students.
-  const sheetRef = useRef(null);
+  const sheetRef = useRef<HTMLInputElement>(null);
   const [sheetBusy, setSheetBusy] = useState(false);
-  const [sheet, setSheet] = useState(null);
-  const [sheetError, setSheetError] = useState(null);
+  const [sheet, setSheet] = useState<WorksheetResult | null>(null);
+  const [sheetError, setSheetError] = useState<string | null>(null);
 
   const loadDocs = async (id = subjectId) => {
     setDocs(null);
@@ -258,12 +299,12 @@ function TeacherUpload({ staff }) {
       const res = await fetch(`/api/documents?subjectId=${encodeURIComponent(id)}`, {
         headers: staffHeaders(staff),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = (await res.json().catch(() => ({}))) as { documents?: StoredDocument[]; error?: string };
       if (!res.ok) throw new Error(data.error || `Could not load documents (${res.status})`);
-      setDocs(data.documents);
+      setDocs(data.documents ?? []);
     } catch (err) {
       setDocs([]);
-      setDocsError(err.message);
+      setDocsError((err as Error).message);
     }
   };
 
@@ -271,11 +312,11 @@ function TeacherUpload({ staff }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { loadDocs(subjectId); }, [subjectId]);
 
-  const remove = async (doc) => {
+  const remove = async (doc: StoredDocument) => {
     if (!window.confirm(`Remove "${doc.displayName}"? Students will stop getting answers from it straight away.`)) return;
-    const qs = new URLSearchParams({ subjectId, scope: doc.scope, name: doc.name });
+    const qs = new URLSearchParams({ subjectId, scope: doc.scope ?? "shared", name: doc.name });
     const res = await fetch(`/api/documents?${qs}`, { method: "DELETE", headers: staffHeaders(staff) });
-    const data = await res.json().catch(() => ({}));
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
     if (!res.ok) { setDocsError(data.error || `Delete failed (${res.status})`); return; }
     loadDocs();
   };
@@ -292,11 +333,11 @@ function TeacherUpload({ staff }) {
         headers: { "Content-Type": "application/pdf", ...staffHeaders(staff) },
         body: file,
       });
-      const data = await res.json().catch(() => ({}));
+      const data = (await res.json().catch(() => ({}))) as WorksheetResult & { error?: string };
       if (!res.ok) throw new Error(data.error || `Could not read the worksheet (${res.status})`);
       setSheet(data);
     } catch (err) {
-      setSheetError(err.message);
+      setSheetError((err as Error).message);
     } finally {
       setSheetBusy(false);
     }
@@ -314,18 +355,19 @@ function TeacherUpload({ staff }) {
         headers: { "Content-Type": file.type || "application/octet-stream", ...staffHeaders(staff) },
         body: file,
       });
-      const data = await res.json().catch(() => ({}));
+      const data = (await res.json().catch(() => ({}))) as
+        { filename?: string; subject?: string; visibleTo?: string; error?: string };
       if (!res.ok) throw new Error(data.error || `Upload failed (${res.status})`);
       setResult({ ok: true, text: `“${data.filename}” added to ${data.subject}, visible to ${data.visibleTo}.` });
       if (fileRef.current) fileRef.current.value = "";
       loadDocs();
     } catch (err) {
-      setResult({ ok: false, text: err.message });
+      setResult({ ok: false, text: (err as Error).message });
     }
     setBusy(false);
   };
 
-  const selectStyle = {
+  const selectStyle: React.CSSProperties = {
     padding: "10px 12px", borderRadius: 12, border: "2px solid var(--border)",
     fontSize: 15.5, fontFamily: "inherit", fontWeight: 700, background: "var(--surface)", color: "var(--text)",
   };
@@ -340,14 +382,14 @@ function TeacherUpload({ staff }) {
       <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
         <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 13.5, fontWeight: 800, color: "var(--label)" }}>
           SUBJECT
-          <select value={subjectId} onChange={(e) => setSubjectId(e.target.value)} style={selectStyle}>
+          <select value={subjectId} onChange={(e) => setSubjectId(e.target.value as SubjectId)} style={selectStyle}>
             {SUBJECTS.map((s) => <option key={s.id} value={s.id}>{s.icon} {s.full}</option>)}
           </select>
         </label>
 
         <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 13.5, fontWeight: 800, color: "var(--label)" }}>
           WHO CAN SEE IT
-          <select value={scope} onChange={(e) => setScope(e.target.value)} style={selectStyle}>
+          <select value={scope} onChange={(e) => setScope(e.target.value as "shared" | "staff")} style={selectStyle}>
             <option value="shared">🎒 All students</option>
             <option value="staff">🔒 Staff only</option>
           </select>
@@ -457,7 +499,7 @@ function TeacherUpload({ staff }) {
             Nothing yet. Students asking about this subject are told materials haven&apos;t been uploaded.
           </p>
         )}
-        {docs?.length > 0 && (
+        {!!docs?.length && (
           <ul style={{ listStyle: "none", display: "flex", flexDirection: "column", gap: 8 }}>
             {docs.map((d) => (
               <li key={d.name} style={{ display: "flex", alignItems: "center", gap: 10, background: "var(--surface-2)", border: "1px solid var(--border-soft)", borderRadius: 12, padding: "10px 14px" }}>
@@ -491,18 +533,18 @@ function TeacherUpload({ staff }) {
 // store is wiped when the tab closes. Conversations containing any staff answer
 // are never written at all, grades and teacher notes must not be left behind
 // for the next person at the keyboard.
-const chatKey = (subjectId) => `chat:${subjectId}`;
+const chatKey = (subjectId: string) => `chat:${subjectId}`;
 
-function loadChat(subjectId) {
+function loadChat(subjectId: string): Message[] | null {
   try {
-    const saved = JSON.parse(sessionStorage.getItem(chatKey(subjectId)) || "null");
+    const saved = JSON.parse(sessionStorage.getItem(chatKey(subjectId)) || "null") as Message[] | null;
     return Array.isArray(saved) && saved.length ? saved : null;
   } catch {
     return null; // storage blocked or corrupt: just start fresh
   }
 }
 
-function saveChat(subjectId, messages) {
+function saveChat(subjectId: string, messages: Message[]) {
   try {
     if (messages.some((m) => m.role === "teacher")) {
       sessionStorage.removeItem(chatKey(subjectId));
@@ -514,7 +556,7 @@ function saveChat(subjectId, messages) {
   }
 }
 
-function clearChat(subjectId) {
+function clearChat(subjectId: string) {
   try { sessionStorage.removeItem(chatKey(subjectId)); } catch { /* ignore */ }
 }
 
@@ -528,14 +570,23 @@ function clearChat(subjectId) {
  * replaces what is on screen when the server actually has something.
  */
 const history = {
-  async load(idToken, subjectId, conversationId) {
+  async load(
+    idToken: string | undefined,
+    subjectId: string,
+    conversationId?: string
+  ): Promise<{ enabled: boolean; conversation?: SavedConversation | null; earlier?: ConversationSummary[] } | null> {
     if (!idToken) return null;
     const qs = new URLSearchParams({ subjectId, ...(conversationId ? { id: conversationId } : {}) });
     const res = await fetch(`/api/chats?${qs}`, { headers: { "x-google-id-token": idToken } }).catch(() => null);
     if (!res?.ok) return null;
     return res.json().catch(() => null);
   },
-  async save(idToken, subjectId, conversationId, turns) {
+  async save(
+    idToken: string | undefined,
+    subjectId: string,
+    conversationId: string | null,
+    turns: Message[]
+  ): Promise<{ conversationId?: string } | null> {
     if (!idToken) return null;
     const res = await fetch("/api/chats", {
       method: "POST",
@@ -547,25 +598,25 @@ const history = {
   },
 };
 
-const welcome = (s) => ({
+const welcome = (s: Subject): Message => ({
   from: "bot",
   text: `Hey! I'm your ${s.full} helper. Ask me about any chapter, topic or deadline, or tap one of these to start.`,
 });
 
-export default function App() {
-  const [role, setRole]         = useState("student");
+export default function StudyHub() {
+  const [role, setRole]         = useState<Role>("student");
   const [chatOpen, setChatOpen] = useState(false);
-  const [step, setStep]         = useState("pick");
-  const [subject, setSubject]   = useState(null);
-  const [messages, setMessages] = useState([]);
+  const [step, setStep]         = useState<"pick" | "chat">("pick");
+  const [subject, setSubject]   = useState<Subject | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput]       = useState("");
   const [loading, setLoading]   = useState(false);
   const [showDot, setShowDot]   = useState(true);
   const [passcode, setPasscode] = useState("");
   // The server-side conversation this subject is appending to, when saved
   // history is switched on. null means the next turn starts a fresh one.
-  const [conversationId, setConversationId] = useState(null);
-  const [earlier, setEarlier] = useState([]);
+  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [earlier, setEarlier] = useState<ConversationSummary[]>([]);
   // Inline instead of window.prompt(): native prompts are blocked in sandboxed
   // frames and look like a browser error in a live demo.
   const [askCode, setAskCode]   = useState(false);
@@ -579,8 +630,8 @@ export default function App() {
   const [theme, setTheme, dark] = useTheme();
   const { user, signIn, signOut } = useAuth();
 
-  const bottomRef   = useRef(null);
-  const textareaRef = useRef(null);
+  const bottomRef   = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -591,7 +642,7 @@ export default function App() {
     if (subject && messages.length > 1 && !messages[messages.length - 1]?.streaming) saveChat(subject.id, messages);
   }, [subject, messages]);
 
-  const handleSubjectClick = async (s) => {
+  const handleSubjectClick = async (s: Subject) => {
     setSubject(s);
     // Paint from sessionStorage first so the panel is never blank while the
     // network decides; the saved copy replaces it only if there is one.
@@ -610,7 +661,7 @@ export default function App() {
   };
 
   /** Reopen one of this subject's earlier conversations. */
-  const openEarlier = async (id) => {
+  const openEarlier = async (id: string) => {
     if (!subject) return;
     const saved = await history.load(user?.idToken, subject.id, id);
     if (!saved?.conversation) return;
@@ -629,9 +680,9 @@ export default function App() {
 
   // Shared by the input box and the starter chips, so a tapped chip behaves
   // exactly like a typed question.
-  const send = async (text) => {
-    if (!text.trim() || loading) return;
-    const updated = [...messages, { from: "user", text: text.trim() }];
+  const send = async (text: string) => {
+    if (!text.trim() || loading || !subject) return;
+    const updated: Message[] = [...messages, { from: "user", text: text.trim() }];
     setMessages(updated);
     setInput("");
     if (textareaRef.current) textareaRef.current.style.height = "auto";
@@ -652,27 +703,28 @@ export default function App() {
       // Staff answers are never stored, the same rule sessionStorage follows:
       // rubrics and class performance must not outlive the person who asked.
       if (reply.role !== "teacher") {
-        const saved = await history.save(user?.idToken, subject.id, conversationId, [
+        const turns: Message[] = [
           { from: "user", text: text.trim() },
           { from: "bot", text: written, sources: reply.sources },
-        ]);
+        ];
+        const saved = await history.save(user?.idToken, subject.id, conversationId, turns);
         if (saved?.conversationId) setConversationId(saved.conversationId);
       }
     } catch (err) {
       console.error(err);
-      setMessages([...updated, { from: "bot", text: err.message, isError: true }]);
+      setMessages([...updated, { from: "bot", text: (err as Error).message, isError: true }]);
     }
     setLoading(false);
   };
 
-  const handleTextareaChange = (e) => {
+  const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setInput(e.target.value);
     e.target.style.height = "auto";
     e.target.style.height = Math.min(e.target.scrollHeight, 120) + "px";
   };
 
   // Signing out must leave nothing behind for the next person at the desk:
-  // auth.jsx clears session storage, and this clears what React still holds.
+  // auth.tsx clears session storage, and this clears what React still holds.
   const handleSignOut = () => {
     signOut();
     setRole("student"); setPasscode(""); setAskCode(false);
@@ -691,406 +743,6 @@ export default function App() {
 
   return (
     <>
-      <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="" />
-      <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-
-      <style>{`
-
-        /* ── Theme tokens ──
-           Every colour in this file goes through a token, so light and dark are
-           one source of truth instead of two copies of the stylesheet drifting
-           apart. index.html sets data-theme on <html> before first paint;
-           "system" is resolved to light or dark in JS, so the CSS only ever has
-           to know about two concrete themes. */
-        :root {
-          color-scheme: light;
-          --bg: #FBF9FF; --blob-a: #EDE9FE; --blob-b: #DBEAFE;
-          --surface: #ffffff; --surface-2: #F9F7FE; --surface-3: #F5F3FF;
-          --nav-bg: rgba(255,255,255,.82);
-          --text: #16161D; --text-2: #3D3B54;
-          --muted: #6B6885; --muted-2: #8A87A0; --label: #7C7A94;
-          --border: #E4DEF8; --border-soft: #E9E5F5; --divider: #F0EDFA; --scroll: #DDD6F3;
-          --primary: #6366F1; --primary-strong: #4F46E5; --primary-weak: #A5B4FC;
-          --primary-soft: #EEF2FF; --primary-ink: #4338CA;
-          --danger: #B91C1C; --danger-bg: #FEF2F2; --danger-border: #FECACA;
-          --ok: #047857; --ok-bg: #ECFDF5; --ok-border: #A7F3D0;
-          --warn: #B45309; --warn-2: #92400E; --warn-bg: #FFFBEB; --warn-border: #FDE68A;
-          --event-bg: #FFF7ED; --event-border: #FED7AA;
-          --info-border: #C7D2FE; --danger-ring: #DC2626;
-          --shadow: rgba(30,20,80,.20);
-        }
-
-        :root[data-theme="dark"] {
-          color-scheme: dark;
-          --bg: #0F0E15; --blob-a: #241E4D; --blob-b: #13263D;
-          --surface: #1A1824; --surface-2: #221F2E; --surface-3: #272338;
-          --nav-bg: rgba(26,24,36,.86);
-          --text: #F3F1FA; --text-2: #D8D4E8;
-          --muted: #AEA9C4; --muted-2: #9A95B0; --label: #9A95B0;
-          --border: #38344C; --border-soft: #302C42; --divider: #292538; --scroll: #413C5A;
-          --primary: #8B8CF8; --primary-strong: #A5A4FF; --primary-weak: #6366F1;
-          --primary-soft: #262252; --primary-ink: #C7C6FF;
-          --danger: #FCA5A5; --danger-bg: #3A1D20; --danger-border: #6B2F34;
-          --ok: #6EE7B7; --ok-bg: #11312A; --ok-border: #1F5647;
-          --warn: #FCD34D; --warn-2: #FBBF24; --warn-bg: #332814; --warn-border: #5C4718;
-          --event-bg: #35250F; --event-border: #5E3F17;
-          --info-border: #3A3570; --danger-ring: #F87171;
-          --shadow: rgba(0,0,0,.55);
-        }
-
-        /* ── Reset & base ── */
-        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-
-        html, body, #root {
-          width: 100%;
-          min-height: 100vh;
-          font-family: 'Nunito', system-ui, sans-serif;
-          /* Base bumped 14px -> 16.5px: this app is read by teenagers on
-             laptops and phones, and the old scale was uncomfortably small. */
-          font-size: 16.5px;
-          line-height: 1.55;
-          background: var(--bg);
-          color: var(--text);
-          transition: background-color .2s ease, color .2s ease;
-          -webkit-font-smoothing: antialiased;
-        }
-
-        body {
-          background-image:
-            radial-gradient(60rem 40rem at 110% -10%, var(--blob-a) 0%, transparent 60%),
-            radial-gradient(50rem 34rem at -10% 0%, var(--blob-b) 0%, transparent 55%);
-          background-attachment: fixed;
-        }
-
-        .display { font-family: 'Fredoka', 'Nunito', sans-serif; letter-spacing: -0.01em; }
-
-        /* Visible keyboard focus everywhere, students tab through this. */
-        :focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; border-radius: 8px; }
-
-        /* ── Nav ── */
-        .top-nav {
-          width: 100%;
-          background: var(--nav-bg);
-          backdrop-filter: blur(12px);
-          border-bottom: 1px solid var(--border-soft);
-          min-height: 72px;
-          display: flex; align-items: center; justify-content: space-between;
-          gap: 12px;
-          padding: 10px 28px;
-          /* Above the chat widget (z-index 100): the nav is sticky, so it makes
-             a stacking context, and the account menu cannot escape it. */
-          position: sticky; top: 0; z-index: 110;
-          flex-wrap: wrap;
-        }
-
-        .content-container {
-          width: 100%; max-width: 1240px;
-          margin: 0 auto;
-          padding: 40px 32px 160px;
-        }
-
-        /* ── Subject grid ── */
-        .subject-grid {
-          display: grid; gap: 16px;
-          grid-template-columns: repeat(auto-fill, minmax(186px, 1fr));
-        }
-
-        .subject-card {
-          position: relative;
-          border-radius: 22px;
-          padding: 22px 20px 20px;
-          cursor: pointer;
-          border: 2px solid transparent;
-          text-align: left; width: 100%;
-          font-family: inherit;
-          transition: transform .18s cubic-bezier(.34,1.56,.64,1), box-shadow .18s, border-color .18s;
-        }
-        .subject-card:hover {
-          transform: translateY(-4px);
-          box-shadow: 0 12px 28px -8px var(--shadow);
-        }
-        .subject-card:active { transform: translateY(-1px); }
-
-        .subject-emoji {
-          font-size: 34px; line-height: 1;
-          display: block; margin-bottom: 14px;
-          transition: transform .18s cubic-bezier(.34,1.56,.64,1);
-        }
-        .subject-card:hover .subject-emoji { transform: scale(1.14) rotate(-6deg); }
-
-        .announcements { display: flex; flex-direction: column; gap: 10px; }
-
-        .section-label {
-          font-size: 13px; font-weight: 800; color: var(--label);
-          letter-spacing: .1em; text-transform: uppercase; margin-bottom: 14px;
-        }
-
-        .role-pill {
-          display: flex; align-items: center; gap: 6px;
-          padding: 8px 16px; border-radius: 999px;
-          font-size: 15px; font-weight: 700; cursor: pointer;
-          font-family: inherit;
-          transition: border-color .15s, background .15s, transform .12s;
-        }
-        .role-pill:active { transform: scale(.96); }
-
-        /* ── Theme switch ── */
-        .theme-toggle {
-          display: flex; gap: 2px; padding: 3px;
-          border-radius: 999px; border: 2px solid var(--border); background: var(--surface);
-        }
-        .theme-opt {
-          border: none; background: none; cursor: pointer; font-family: inherit;
-          font-size: 15px; line-height: 1; padding: 5px 9px; border-radius: 999px;
-          transition: background .15s;
-        }
-        .theme-opt:hover { background: var(--surface-3); }
-        .theme-opt.on { background: var(--primary-soft); }
-
-        /* ── Helper orb ──
-           The old FAB was a static speech-bubble icon that read as decoration.
-           Three breathing dots read as someone waiting to be asked, and they
-           speed up while an answer is being written. */
-        .orb {
-          position: fixed; bottom: 26px; right: 26px;
-          width: 64px; height: 64px; border-radius: 50%;
-          background: linear-gradient(140deg, #6366F1, #8B5CF6);
-          border: none; cursor: pointer;
-          display: flex; align-items: center; justify-content: center;
-          box-shadow: 0 10px 26px rgba(99,102,241,.45);
-          z-index: 100;
-          transition: transform .18s cubic-bezier(.34,1.56,.64,1), box-shadow .18s;
-        }
-        .orb:hover { transform: scale(1.08); box-shadow: 0 14px 34px rgba(99,102,241,.55); }
-        .orb:active { transform: scale(.96); }
-        .orb-ring {
-          position: absolute; inset: -2px; border-radius: 50%;
-          border: 2px solid #8B5CF6; pointer-events: none;
-          animation: orbPulse 2.8s ease-out infinite;
-        }
-        .orb-dots { display: flex; gap: 5px; }
-        .orb-dots i {
-          width: 7px; height: 7px; border-radius: 50%; background: #fff; display: block;
-          animation: orbBounce 1.5s ease-in-out infinite;
-        }
-        .orb-dots i:nth-child(2) { animation-delay: .18s; }
-        .orb-dots i:nth-child(3) { animation-delay: .36s; }
-        .orb.busy .orb-dots i { animation-duration: .6s; }
-        .orb-badge {
-          position: absolute; top: 9px; right: 9px; width: 13px; height: 13px;
-          background: #FB923C; border-radius: 50%; border: 3px solid var(--surface);
-        }
-
-        .orb-bubble {
-          position: fixed; right: 26px; bottom: 104px; z-index: 100; width: 252px;
-          background: var(--surface); border: 2px solid var(--border); border-radius: 18px;
-          padding: 14px 16px; box-shadow: 0 14px 40px var(--shadow);
-          animation: slideUp .2s cubic-bezier(.34,1.3,.64,1);
-        }
-        .orb-bubble::after {
-          content: ""; position: absolute; right: 28px; bottom: -9px;
-          width: 14px; height: 14px; background: var(--surface);
-          border-right: 2px solid var(--border); border-bottom: 2px solid var(--border);
-          transform: rotate(45deg);
-        }
-        .orb-bubble p { font-size: 15px; font-weight: 600; color: var(--text-2); }
-        .orb-bubble-row { display: flex; gap: 8px; margin-top: 11px; }
-        .orb-bubble-row button {
-          flex: 1; border-radius: 999px; padding: 7px 10px;
-          font-size: 13.5px; font-weight: 800; font-family: inherit; cursor: pointer;
-          border: 2px solid var(--border); background: var(--surface); color: var(--muted);
-        }
-        .orb-bubble-row button:last-child {
-          background: var(--primary-strong); border-color: var(--primary-strong); color: #fff;
-        }
-
-        /* ── Sign-in ── */
-        .auth-wrap { display: flex; justify-content: center; padding: 26px 0 60px; }
-        .auth-card {
-          width: 100%; max-width: 430px; text-align: center;
-          background: var(--surface); border: 2px solid var(--border);
-          border-radius: 26px; padding: 34px 30px; box-shadow: 0 18px 50px var(--shadow);
-        }
-        .auth-btn {
-          width: 100%; display: flex; align-items: center; justify-content: center; gap: 10px;
-          padding: 12px 16px; border-radius: 999px;
-          border: 2px solid var(--border); background: var(--surface); color: var(--text);
-          font-size: 15.5px; font-weight: 800; font-family: inherit; cursor: pointer;
-          transition: border-color .15s, background .15s;
-        }
-        .auth-btn:hover:not(:disabled) { border-color: var(--primary-weak); background: var(--surface-3); }
-        .auth-rule {
-          display: flex; align-items: center; gap: 12px; margin: 20px 0 16px;
-          color: var(--muted-2); font-size: 13px; font-weight: 800;
-        }
-        .auth-rule::before, .auth-rule::after { content: ""; flex: 1; height: 2px; background: var(--divider); }
-        .auth-input {
-          flex: 1; min-width: 0; padding: 11px 15px; border-radius: 14px;
-          border: 2px solid var(--border); background: var(--surface-2); color: var(--text);
-          font-size: 15.5px; font-weight: 600; font-family: inherit;
-        }
-        .auth-go {
-          padding: 11px 18px; border-radius: 14px;
-          border: 2px solid var(--primary-strong); background: var(--primary-strong); color: #fff;
-          font-size: 15.5px; font-weight: 800; font-family: inherit; cursor: pointer;
-        }
-        .auth-guest {
-          margin-top: 18px; background: none; border: none; color: var(--muted);
-          font-size: 14.5px; font-weight: 800; font-family: inherit; cursor: pointer; text-decoration: underline;
-        }
-
-        .account-pill { border: 2px solid var(--border); background: var(--surface); color: var(--text); }
-        .avatar {
-          width: 26px; height: 26px; border-radius: 50%; flex-shrink: 0;
-          background: linear-gradient(140deg, #6366F1, #8B5CF6); color: #fff;
-          display: flex; align-items: center; justify-content: center;
-          font-size: 13.5px; font-weight: 800;
-        }
-        .account-menu {
-          position: absolute; right: 0; top: calc(100% + 10px); width: 232px; text-align: left;
-          background: var(--surface); border: 2px solid var(--border); border-radius: 18px;
-          padding: 14px 16px; box-shadow: 0 16px 44px var(--shadow); z-index: 20;
-          animation: slideUp .16s ease;
-        }
-        .account-signout {
-          margin-top: 12px; width: 100%; padding: 9px 12px; border-radius: 12px;
-          border: 2px solid var(--danger-border); background: var(--surface); color: var(--danger);
-          font-size: 14.5px; font-weight: 800; font-family: inherit; cursor: pointer;
-        }
-
-        /* Screen-reader-only: the passcode refusal is a shake for sighted users,
-           which a screen reader cannot convey, so the words still exist here. */
-        .sr-only {
-          position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
-          overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
-        }
-
-        /* ── Chat widget ── */
-        .chat-widget {
-          position: fixed; bottom: 22px; right: 22px;
-          width: 430px;
-          max-width: calc(100vw - 24px);
-          /* Was a fixed 540px, which overflowed short laptop windows and hid
-             the input box. Now it always fits the viewport. */
-          height: min(680px, calc(100vh - 44px));
-          background: var(--surface); border-radius: 26px;
-          box-shadow: 0 18px 60px var(--shadow), 0 3px 10px rgba(0,0,0,.05);
-          display: flex; flex-direction: column;
-          overflow: hidden; z-index: 100;
-          border: 1px solid var(--border-soft);
-          animation: slideUp .24s cubic-bezier(.34,1.3,.64,1);
-        }
-
-        .send-btn {
-          background: linear-gradient(140deg, #6366F1, #8B5CF6); border: none;
-          border-radius: 14px;
-          width: 46px; height: 46px;
-          display: flex; align-items: center; justify-content: center;
-          cursor: pointer; flex-shrink: 0;
-          transition: filter .15s, transform .12s;
-        }
-        .send-btn:hover:not(:disabled) { filter: brightness(1.08); }
-        .send-btn:active:not(:disabled) { transform: scale(.94); }
-        .send-btn:disabled { opacity: .4; cursor: not-allowed; }
-
-        .icon-btn {
-          background: none; border: none; cursor: pointer;
-          color: var(--muted-2); padding: 4px 8px; line-height: 1;
-          border-radius: 8px;
-          transition: color .12s, background .12s;
-        }
-        .icon-btn:hover { color: var(--text); background: var(--surface-3); }
-
-        /* ── Starter chips ── */
-        .starter-chip {
-          background: var(--surface);
-          border: 2px solid var(--border);
-          border-radius: 999px;
-          padding: 9px 15px;
-          font-size: 14.5px; font-weight: 700;
-          font-family: inherit; color: var(--text-2);
-          cursor: pointer; text-align: left;
-          transition: border-color .15s, background .15s, transform .12s;
-        }
-        .starter-chip:hover { border-color: var(--primary-weak); background: var(--surface-3); color: var(--primary-ink); }
-        .starter-chip:active { transform: scale(.97); }
-
-        .chat-message { animation: fadeIn .18s ease; }
-
-        /* ── Markdown inside a bubble ── */
-        .md > *:first-child { margin-top: 0; }
-        .md > *:last-child  { margin-bottom: 0; }
-        .md p { margin: 0 0 .6em; }
-        .md ul, .md ol { margin: .4em 0 .6em; padding-left: 1.25em; }
-        .md li { margin: .22em 0; }
-        .md strong { font-weight: 800; }
-        .md code {
-          background: rgba(99,102,241,.12); padding: .1em .38em;
-          border-radius: 6px; font-size: .9em;
-        }
-        .md pre {
-          background: #1E1B33; color: #EDE9FE; padding: 12px 14px;
-          border-radius: 12px; overflow-x: auto; margin: .5em 0;
-        }
-        .md pre code { background: none; padding: 0; color: inherit; }
-        .md h1, .md h2, .md h3 { font-size: 1.05em; font-weight: 800; margin: .7em 0 .35em; }
-        .md a { color: var(--primary-strong); }
-
-        textarea:focus, input:focus { outline: none; }
-        textarea::placeholder { color: var(--muted-2); }
-
-        ::-webkit-scrollbar { width: 8px; }
-        ::-webkit-scrollbar-track { background: transparent; }
-        ::-webkit-scrollbar-thumb { background: var(--scroll); border-radius: 8px; }
-        ::-webkit-scrollbar-thumb:hover { background: var(--primary-weak); }
-
-        @keyframes slideUp {
-          from { opacity: 0; transform: translateY(18px) scale(.98); }
-          to   { opacity: 1; transform: translateY(0) scale(1); }
-        }
-        @keyframes fadeIn {
-          from { opacity: 0; transform: translateY(6px); }
-          to   { opacity: 1; transform: translateY(0); }
-        }
-        @keyframes orbPulse {
-          0%   { transform: scale(1);    opacity: .5; }
-          70%  { transform: scale(1.65); opacity: 0; }
-          100% { opacity: 0; }
-        }
-        @keyframes orbBounce {
-          0%, 100% { transform: translateY(0);    opacity: .6; }
-          35%      { transform: translateY(-6px); opacity: 1; }
-        }
-        /* A refusal you feel rather than read. */
-        @keyframes shake {
-          10%, 90% { transform: translateX(-2px); }
-          20%, 80% { transform: translateX(3px); }
-          30%, 50%, 70% { transform: translateX(-7px); }
-          40%, 60% { transform: translateX(7px); }
-        }
-        .shake { animation: shake .5s cubic-bezier(.36,.07,.19,.97); }
-
-        @keyframes typingDot {
-          0%, 80%, 100% { opacity: .25; transform: scale(.7); }
-          40%           { opacity: 1;   transform: scale(1); }
-        }
-
-        @media (max-width: 640px) {
-          html, body, #root { font-size: 16px; }
-          .content-container { padding: 26px 16px 130px; }
-          .top-nav { padding: 10px 16px; }
-          .nav-label { display: none; }
-          .subject-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
-          .chat-widget { right: 12px; bottom: 12px; height: calc(100vh - 24px); border-radius: 22px; }
-          .auth-card { padding: 26px 20px; }
-          .orb-bubble { right: 16px; width: calc(100vw - 32px); max-width: 252px; }
-        }
-
-        /* Respect users who ask the OS for less motion. */
-        @media (prefers-reduced-motion: reduce) {
-          *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
-        }
-      `}</style>
 
       {/* ═══════════════ PAGE ═══════════════ */}
       <div className="page-wrapper">
@@ -1112,7 +764,7 @@ export default function App() {
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  const code = new FormData(e.target).get("code").trim();
+                  const code = String(new FormData(e.currentTarget).get("code") ?? "").trim();
                   if (!code || checking) return;
                   setChecking(true);
                   setWrong(false);
@@ -1121,8 +773,8 @@ export default function App() {
                   // /api/documents is staff-only and spends no model tokens, so
                   // it doubles as the passcode check. Only an explicit 403 is a
                   // rejection: on any other failure the per-request check in
-                  // api/chat.js is still the real boundary.
-                  const res = await fetch(`/api/documents?subjectId=${SUBJECTS[0].id}`, {
+                  // app/api/chat/route.ts is still the real boundary.
+                  const res = await fetch(`/api/documents?subjectId=${FIRST_SUBJECT.id}`, {
                     headers: staffHeaders({ passcode: code }),
                   }).catch(() => null);
                   setChecking(false);
@@ -1169,7 +821,7 @@ export default function App() {
             {!askCode && <ThemeToggle choice={theme} onChange={setTheme} />}
             {/* While authenticating, the pills are noise and overflow the nav. */}
             {!askCode && user && <span className="nav-label" style={{ fontSize: 14, color: "var(--muted-2)", fontWeight: 600 }}>I&apos;m a</span>}
-            {!askCode && user && [["student", "🎒", "Student"], ["teacher", "🍎", "Teacher"]].map(([r, emoji, label]) => (
+            {!askCode && user && ([["student", "🎒", "Student"], ["teacher", "🍎", "Teacher"]] as const).map(([r, emoji, label]) => (
               <button
                 key={r}
                 className="role-pill"
@@ -1189,7 +841,7 @@ export default function App() {
                   // question for free.
                   if (user?.idToken && !checking) {
                     setChecking(true);
-                    const res = await fetch(`/api/documents?subjectId=${SUBJECTS[0].id}`, {
+                    const res = await fetch(`/api/documents?subjectId=${FIRST_SUBJECT.id}`, {
                       headers: staffHeaders({ idToken: user.idToken }),
                     }).catch(() => null);
                     setChecking(false);
@@ -1369,7 +1021,7 @@ export default function App() {
 
                       {/* Where the answer came from. This is the difference between
                           "trust me" and "here is the document I read it in". */}
-                      {m.sources?.length > 0 && (
+                      {!!m.sources?.length && (
                         <div style={{ marginTop: 10, paddingTop: 9, borderTop: "1px solid var(--border)", display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
                           <span style={{ fontSize: 12.5, color: "var(--label)", fontWeight: 800 }}>SOURCE</span>
                           {m.sources.map((src) => (

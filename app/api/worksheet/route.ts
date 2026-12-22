@@ -10,10 +10,16 @@
 // question. A worksheet's header, its instructions ("Show all working"), its
 // worked example and its marks column all read like content; only some of it
 // is a question. That judgement is what scripts/worksheet-eval.mjs scores.
-import { isSubject, SUBJECT_NAMES } from "./_data.js";
-import { readRaw, json } from "./_http.js";
-import { verifyRole } from "./_auth.js";
-import { rateLimit } from "./_limit.js";
+import { isSubject, SUBJECT_NAMES } from "@/lib/data";
+import { verifyRole } from "@/lib/auth";
+import { rateLimit } from "@/lib/limit";
+import { json, readCapped } from "@/lib/http";
+import { countPdfPages } from "@/lib/files";
+import type { WorksheetQuestion } from "@/lib/types";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 // Same ceiling as /api/upload: Vercel's Hobby plan refuses bodies over 4.5MB
 // before the function runs at all.
@@ -70,73 +76,67 @@ Keep each question's wording as printed. Do not rephrase, answer, or merge two
 questions into one.
 `.trim();
 
-/** How many pages a PDF claims, cheaply, without parsing it properly. */
-export function countPdfPages(buf) {
-  // shortcut: counts /Type /Page occurrences rather than walking the page tree.
-  // Over-counts a PDF that mentions the token elsewhere, which fails safe: it
-  // refuses a file rather than billing for one. Use a real parser if a valid
-  // worksheet is ever rejected.
-  const matches = buf.toString("latin1").match(/\/Type\s*\/Page[^s]/g);
-  return matches ? matches.length : 1;
-}
+/** Base64 without pulling in Buffer semantics the Web runtime lacks. */
+const toBase64 = (buf: Uint8Array): string => Buffer.from(buf).toString("base64");
 
-export default async function handler(req, res) {
-  if (req.method !== "POST") return json(res, 405, { error: "Method not allowed" });
-
+export async function POST(req: Request): Promise<Response> {
   if ((await verifyRole(req)) !== "teacher") {
-    return json(res, 403, { error: "Staff access required to read a worksheet." });
+    return json(403, { error: "Staff access required to read a worksheet." });
   }
 
   // Staff-only, but still a billed model call, and a page of PDF costs more
   // than a chat question.
   const limit = rateLimit(req);
   if (!limit.allowed) {
-    res.setHeader("Retry-After", String(limit.retryAfter));
-    return json(res, 429, { error: `Too many worksheets at once. Try again in ${limit.retryAfter} seconds.` });
+    return Response.json(
+      { error: `Too many worksheets at once. Try again in ${limit.retryAfter} seconds.` },
+      { status: 429, headers: { "Retry-After": String(limit.retryAfter) } }
+    );
   }
 
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return json(res, 500, { error: "GEMINI_API_KEY is not set on the server." });
+  if (!apiKey) return json(500, { error: "GEMINI_API_KEY is not set on the server." });
 
-  const url = new URL(req.url, "http://localhost");
-  const subjectId = url.searchParams.get("subjectId");
-  if (!isSubject(subjectId)) return json(res, 400, { error: "Unknown subject." });
+  const subjectId = new URL(req.url).searchParams.get("subjectId");
+  if (!isSubject(subjectId)) return json(400, { error: "Unknown subject." });
 
-  const contentType = (req.headers["content-type"] || "").split(";")[0].trim();
+  const contentType = (req.headers.get("content-type") || "").split(";")[0]!.trim();
   if (contentType !== "application/pdf") {
-    return json(res, 415, { error: "Upload the worksheet as a PDF." });
+    return json(415, { error: "Upload the worksheet as a PDF." });
   }
 
-  let buf;
+  let buf: Uint8Array;
   try {
-    buf = await readRaw(req, MAX_BYTES);
+    buf = await readCapped(req, MAX_BYTES);
   } catch (err) {
-    if (err.message === "TOO_LARGE") return json(res, 413, { error: "Worksheet is larger than 4MB." });
-    return json(res, 400, { error: `Could not read the upload: ${err.message}` });
+    if ((err as Error).message === "TOO_LARGE") return json(413, { error: "Worksheet is larger than 4MB." });
+    return json(400, { error: `Could not read the upload: ${(err as Error).message}` });
   }
-  if (!buf.length) return json(res, 400, { error: "The uploaded file is empty." });
+  if (!buf.length) return json(400, { error: "The uploaded file is empty." });
 
   const pages = countPdfPages(buf);
   if (pages > MAX_PAGES) {
-    return json(res, 413, {
+    return json(413, {
       error: `That looks like ${pages} pages. Worksheets up to ${MAX_PAGES} pages only, a whole textbook costs real money to read.`,
     });
   }
 
   try {
-    const res2 = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
       signal: AbortSignal.timeout(TIMEOUT_MS),
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: INSTRUCTION }] },
-        contents: [{
-          role: "user",
-          parts: [
-            { text: `This is a Grade 12 ${SUBJECT_NAMES[subjectId]} worksheet. List its questions.` },
-            { inline_data: { mime_type: "application/pdf", data: buf.toString("base64") } },
-          ],
-        }],
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { text: `This is a Grade 12 ${SUBJECT_NAMES[subjectId]} worksheet. List its questions.` },
+              { inline_data: { mime_type: "application/pdf", data: toBase64(buf) } },
+            ],
+          },
+        ],
         generationConfig: {
           // A schema, not a "reply with JSON" instruction: the model is
           // constrained to this shape rather than asked nicely for it, so the
@@ -149,31 +149,37 @@ export default async function handler(req, res) {
       }),
     });
 
-    const data = await res2.json().catch(() => ({}));
-    if (!res2.ok) {
-      const msg = data?.error?.message || `Extraction failed (HTTP ${res2.status})`;
-      return json(res2.status === 429 ? 429 : 502, { error: msg });
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: { message?: string };
+      candidates?: { content?: { parts?: { text?: string }[] } }[];
+    };
+    if (!res.ok) {
+      return json(res.status === 429 ? 429 : 502, {
+        error: data?.error?.message || `Extraction failed (HTTP ${res.status})`,
+      });
     }
 
     const raw = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
-    if (!raw.trim()) return json(res, 502, { error: "The model returned nothing for this worksheet." });
+    if (!raw.trim()) return json(502, { error: "The model returned nothing for this worksheet." });
 
-    let parsed;
+    let parsed: { questions?: unknown; title?: unknown };
     try {
       parsed = JSON.parse(raw);
     } catch {
-      return json(res, 502, { error: "The model's answer was not valid JSON." });
+      return json(502, { error: "The model's answer was not valid JSON." });
     }
 
-    const questions = (Array.isArray(parsed.questions) ? parsed.questions : [])
-      .filter((q) => q && typeof q.text === "string" && q.text.trim())
+    const questions: WorksheetQuestion[] = (Array.isArray(parsed.questions) ? parsed.questions : [])
+      .filter((q): q is { number?: unknown; text: string; marks?: unknown } =>
+        Boolean(q) && typeof (q as { text?: unknown }).text === "string" && (q as { text: string }).text.trim() !== ""
+      )
       .map((q) => ({
         number: String(q.number ?? "").trim(),
         text: q.text.trim(),
-        marks: Number.isFinite(q.marks) ? Number(q.marks) : 0,
+        marks: Number.isFinite(Number(q.marks)) ? Number(q.marks) : 0,
       }));
 
-    return json(res, 200, {
+    return json(200, {
       ok: true,
       title: typeof parsed.title === "string" ? parsed.title.trim() : "",
       pages,
@@ -181,9 +187,12 @@ export default async function handler(req, res) {
       questions,
     });
   } catch (err) {
-    if (err.name === "TimeoutError" || err.name === "AbortError") {
-      return json(res, 504, { error: "Reading the worksheet took too long. Try a shorter one." });
+    const name = (err as Error).name;
+    if (name === "TimeoutError" || name === "AbortError") {
+      return json(504, { error: "Reading the worksheet took too long. Try a shorter one." });
     }
-    return json(res, 502, { error: `Extraction failed: ${err.message}` });
+    return json(502, { error: `Extraction failed: ${(err as Error).message}` });
   }
 }
+
+export const GET = () => json(405, { error: "Method not allowed" });

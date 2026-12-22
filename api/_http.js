@@ -1,7 +1,8 @@
 // Shared request/response helpers for the API routes.
-// Both chat.js and upload.js need identical body parsing and an identical role
-// check, duplicating either would let the two drift apart, and the role check
-// is the security boundary, so it gets exactly one implementation.
+// Both chat.js and upload.js need identical body parsing, and duplicating it
+// would let the two drift apart. The role check used to live here too; it now
+// has a file of its own, api/_auth.js, because deciding who is staff is a
+// security boundary rather than HTTP plumbing.
 
 export function json(res, status, payload) {
   res.statusCode = status;
@@ -36,15 +37,4 @@ export async function readRaw(req, maxBytes) {
     chunks.push(chunk);
   }
   return Buffer.concat(chunks.map(Buffer.from));
-}
-
-/**
- * The single place a role is decided. The client's claim is ignored entirely;
- * only a passcode matching the server's env var grants staff access, and an
- * unset TEACHER_PASSCODE means teacher mode is unreachable rather than open.
- */
-export function verifyRole(teacherPasscode) {
-  const expected = process.env.TEACHER_PASSCODE;
-  // ponytail: shared passcode, swap for per-user auth when there are real accounts.
-  return expected && teacherPasscode === expected ? "teacher" : "student";
 }

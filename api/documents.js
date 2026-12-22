@@ -8,7 +8,8 @@
 
 import { isSubject } from "./_data.js";
 import { findStore, listDocuments, deleteDocument, SCOPES } from "./_stores.js";
-import { verifyRole, json } from "./_http.js";
+import { json } from "./_http.js";
+import { verifyRole } from "./_auth.js";
 
 /** The document name comes from the client, so it is only honoured if it sits
  *  inside this subject's own store. Otherwise a crafted name could delete
@@ -17,14 +18,16 @@ export const ownsDocument = (store, name) =>
   Boolean(store) && name.startsWith(`${store}/documents/`) && !name.includes("..");
 
 export default async function handler(req, res) {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return json(res, 500, { error: "GEMINI_API_KEY is not set on the server." });
-
   // Listing reveals staff-only filenames, and deleting changes what students are
-  // told, so both are staff-only.
-  if (verifyRole(req.headers["x-teacher-passcode"]) !== "teacher") {
+  // told, so both are staff-only. Checked FIRST: a stranger should learn nothing
+  // from this endpoint, the server's configuration included, and the sign-in UI
+  // reads a 403 here as "that credential is wrong", which a 500 would hide.
+  if ((await verifyRole(req)) !== "teacher") {
     return json(res, 403, { error: "Staff access required." });
   }
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return json(res, 500, { error: "GEMINI_API_KEY is not set on the server." });
 
   const url = new URL(req.url, "http://localhost");
   const subjectId = url.searchParams.get("subjectId");

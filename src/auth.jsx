@@ -1,11 +1,17 @@
 // Sign-in for Middletown High Study Hub.
 //
-// WHAT THIS IS NOT: authorisation. Staff access is still decided on the server
-// by the passcode check in api/_http.js, and retrieval still never puts a staff
-// store in a student's scope. Signing in only says who is at the keyboard: it
-// personalises the page and gives the demo a real name and face. That is why
-// the identity is kept in the browser and never sent to /api/chat, and why
-// nothing here can widen what a request is allowed to read.
+// WHAT THIS IS NOT: authorisation. Staff access is still decided on the server,
+// in api/_auth.js, and retrieval still never puts a staff store in a student's
+// scope. Nothing decided in this file can widen what a request may read.
+//
+// Signing in with Google does now carry weight, though, so the old claim that
+// identity never leaves the browser is no longer true. The raw Google ID token
+// is kept on the profile and sent as x-google-id-token, where the server
+// verifies it with Google and checks the email against its STAFF_EMAILS list.
+// A student's token goes through the identical path and comes back a student:
+// the token proves who you are, the server's list decides what that is worth.
+// Microsoft sign-in stays identity-only, because verifying it server-side means
+// a second issuer and a second audience for no extra teacher.
 //
 // Google and Microsoft are real sign-ins. Both need a (public) client id from
 // their console; without one that button is left out. Email
@@ -36,11 +42,17 @@ function decodeJwt(token) {
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 
-const profile = (claims, via) => ({
+// idToken is the raw credential, kept only for Google: it is the one the server
+// can verify. Google ID tokens last an hour, after which staff access quietly
+// lapses back to student and the passcode box is offered again.
+// shortcut: no silent refresh, because refreshing an ID token means prompting
+// the user again anyway. Revisit if teachers complain about hour-long sessions.
+const profile = (claims, via, idToken) => ({
   name: claims.name || claims.email || "Student",
   email: claims.email || claims.preferred_username || "",
   picture: claims.picture || "",
   via,
+  ...(idToken ? { idToken } : {}),
 });
 
 // sessionStorage, not localStorage, for the same reason the chat transcript
@@ -115,7 +127,7 @@ function GoogleButton({ onSignIn, dark }) {
       // handles the popup, the branding rules and every locale.
       window.google.accounts.id.initialize({
         client_id: GOOGLE_CLIENT_ID,
-        callback: ({ credential }) => onSignIn(profile(decodeJwt(credential), "Google")),
+        callback: ({ credential }) => onSignIn(profile(decodeJwt(credential), "Google", credential)),
       });
       window.google.accounts.id.renderButton(box.current, {
         theme: dark ? "filled_black" : "outline",

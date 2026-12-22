@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { buildSystemPrompt, isSubject, SUBJECT_NAMES } from "./_data.js";
 import { storeLabel, SCOPES } from "./_stores.js";
-import { verifyRole } from "./_http.js";
+import { verifyRole, verifyPasscode, isStaffEmail, staffEmailFromToken } from "./_auth.js";
 import { ownsDocument } from "./documents.js";
 import { isAllowedType } from "./upload.js";
 
@@ -64,13 +64,96 @@ for (const leaked of ["74", "Predicted weak area", "SOH-CAH-TOA", "Mar 5"]) {
 // ── Passcode check ───────────────────────────────────────────
 // Only the exact passcode is staff. A near miss or a truthy non-string is not.
 process.env.TEACHER_PASSCODE = "teacher_3106";
-assert.equal(verifyRole("teacher_3106"), "teacher");
+assert.equal(verifyPasscode("teacher_3106"), true);
 for (const bad of ["tacher_3106", "teacher_3106 ", "Teacher_3106", "", "x", null, undefined, true, ["teacher_3106"]]) {
-  assert.equal(verifyRole(bad), "student", `verifyRole granted staff to ${String(bad)}`);
+  assert.equal(verifyPasscode(bad), false, `verifyPasscode granted staff to ${String(bad)}`);
 }
 // An unset passcode closes teacher mode rather than opening it to everyone.
 delete process.env.TEACHER_PASSCODE;
-for (const any of ["teacher_3106", "", undefined]) assert.equal(verifyRole(any), "student");
+for (const any of ["teacher_3106", "", undefined]) assert.equal(verifyPasscode(any), false);
+
+// ── Staff allowlist ──────────────────────────────────────────
+// An allowlist's dangerous failure is defaulting to "allow" when unconfigured.
+for (const unset of ["", "   ", undefined, null, ","]) {
+  assert.equal(isStaffEmail("abu@middletown.edu", unset), false, `empty STAFF_EMAILS (${JSON.stringify(unset)}) admitted staff`);
+}
+const LIST = "Abu@Middletown.edu, head@middletown.edu";
+assert.equal(isStaffEmail("abu@middletown.edu", LIST), true);
+assert.equal(isStaffEmail("  ABU@MIDDLETOWN.EDU ", LIST), true, "case or padding should not matter");
+for (const bad of [
+  "abu@middletown.edu.attacker.com", // suffix
+  "x-abu@middletown.edu",            // prefix
+  "abu@gmail.com",                   // right name, wrong domain
+  "student@middletown.edu",          // same school, not on the list
+  "middletown.edu", "", "abu", null, undefined, 42, ["abu@middletown.edu"],
+]) {
+  assert.equal(isStaffEmail(bad, LIST), false, `allowlist admitted ${String(bad)}`);
+}
+
+// ── Google ID token ──────────────────────────────────────────
+// Verification itself is Google's job; what this file must get right is which
+// verified tokens it then accepts. fetch is stubbed so these run offline.
+process.env.STAFF_EMAILS = LIST;
+const realFetch = globalThis.fetch;
+const stubTokenInfo = (claims, ok = true) => {
+  globalThis.fetch = async () => ({ ok, json: async () => claims });
+};
+const GOOD = {
+  aud: "client-123.apps.googleusercontent.com",
+  iss: "https://accounts.google.com",
+  email: "abu@middletown.edu",
+  email_verified: "true",
+  exp: String(Math.floor(Date.now() / 1000) + 3600),
+};
+const TOKEN = "t".repeat(64);
+
+// With no client id configured there is no audience to pin a token to, so a
+// token cannot be accepted at all, and no request is even made.
+delete process.env.GOOGLE_CLIENT_ID;
+globalThis.fetch = async () => { throw new Error("must not call tokeninfo without a client id"); };
+assert.equal(await staffEmailFromToken(TOKEN), null);
+
+process.env.GOOGLE_CLIENT_ID = GOOD.aud;
+stubTokenInfo(GOOD);
+assert.equal(await staffEmailFromToken(TOKEN), GOOD.email, "a verified staff token was refused");
+
+// Each of these is a token Google would happily call valid.
+const refusals = {
+  "issued to another application": { ...GOOD, aud: "someone-else.apps.googleusercontent.com" },
+  "issued by another provider": { ...GOOD, iss: "https://accounts.evil.example" },
+  "unverified email": { ...GOOD, email_verified: "false" },
+  "email not on the staff list": { ...GOOD, email: "student@middletown.edu" },
+  "no email at all": { ...GOOD, email: undefined },
+};
+for (const [why, claims] of Object.entries(refusals)) {
+  stubTokenInfo(claims);
+  assert.equal(await staffEmailFromToken(`${why}-${TOKEN}`), null, `accepted a token ${why}`);
+}
+// Google rejecting the token outright, and shapes not worth a round trip.
+stubTokenInfo(GOOD, false);
+assert.equal(await staffEmailFromToken(`rejected-${TOKEN}`), null);
+globalThis.fetch = async () => { throw new Error("must not call tokeninfo for an implausible token"); };
+for (const bad of ["", "short", null, undefined, 1, "x".repeat(5000)]) {
+  assert.equal(await staffEmailFromToken(bad), null, `called out for ${String(bad).slice(0, 12)}`);
+}
+
+// ── The role for a whole request ─────────────────────────────
+process.env.TEACHER_PASSCODE = "teacher_3106";
+const req = (headers) => ({ headers });
+stubTokenInfo(GOOD);
+assert.equal(await verifyRole(req({}), "teacher_3106"), "teacher", "body passcode");
+assert.equal(await verifyRole(req({ "x-teacher-passcode": "teacher_3106" })), "teacher", "header passcode");
+assert.equal(await verifyRole(req({ "x-google-id-token": TOKEN })), "teacher", "staff Google token");
+assert.equal(await verifyRole(req({}), "wrong"), "student", "wrong passcode and no token");
+assert.equal(await verifyRole(req({})), "student", "no credentials at all");
+// A rejected token must not fall back to some other claim of staffhood.
+stubTokenInfo({ ...GOOD, email: "student@middletown.edu" });
+assert.equal(await verifyRole(req({ "x-google-id-token": `nonstaff-${TOKEN}` })), "student");
+
+globalThis.fetch = realFetch;
+delete process.env.TEACHER_PASSCODE;
+delete process.env.GOOGLE_CLIENT_ID;
+delete process.env.STAFF_EMAILS;
 
 // The model must know what day it is, or a past deadline reads as upcoming.
 const dated = buildSystemPrompt("student", "math", true);
@@ -99,4 +182,4 @@ for (const bad of ["constructor", "toString", "__proto__", "application/x-sh", "
   assert.equal(isAllowedType(bad), false, `upload allowed type: ${String(bad)}`);
 }
 
-console.log("ok: staff stores are never in a student's scope, no course data is hardcoded, only the exact passcode is staff, deletes stay inside the subject's store, and only listed file types upload");
+console.log("ok: staff stores are never in a student's scope, no course data is hardcoded, staff access needs the exact passcode or a Google token for a listed email, deletes stay inside the subject's store, and only listed file types upload");

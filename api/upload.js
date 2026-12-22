@@ -7,7 +7,8 @@
 
 import { isSubject, SUBJECT_NAMES } from "./_data.js";
 import { ensureStore, uploadDocument, SCOPES } from "./_stores.js";
-import { readRaw, verifyRole, json } from "./_http.js";
+import { readRaw, json } from "./_http.js";
+import { verifyRole } from "./_auth.js";
 
 // Vercel's Hobby plan rejects request bodies over 4.5MB before this function
 // ever runs, so cap below that and give a clear message instead of a platform error.
@@ -28,14 +29,15 @@ export const isAllowedType = (type) => Object.hasOwn(ALLOWED, type);
 export default async function handler(req, res) {
   if (req.method !== "POST") return json(res, 405, { error: "Method not allowed" });
 
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return json(res, 500, { error: "GEMINI_API_KEY is not set on the server." });
-
   // Uploading changes what every student is told, so this is staff-only and the
-  // passcode is checked before a single byte is read.
-  if (verifyRole(req.headers["x-teacher-passcode"]) !== "teacher") {
+  // credential is checked before a single byte is read, and before the server
+  // admits anything about its own configuration.
+  if ((await verifyRole(req)) !== "teacher") {
     return json(res, 403, { error: "Staff access required to upload documents." });
   }
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return json(res, 500, { error: "GEMINI_API_KEY is not set on the server." });
 
   const url = new URL(req.url, "http://localhost");
   const subjectId = url.searchParams.get("subjectId");

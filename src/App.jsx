@@ -176,6 +176,16 @@ function greeting() {
 }
 
 /**
+ * Staff credentials for one request. The server accepts either the shared
+ * passcode or a Google token whose email is on its staff list, so send whatever
+ * this session has; neither one grants anything until the server says so.
+ */
+const staffHeaders = (staff) => ({
+  ...(staff?.passcode ? { "x-teacher-passcode": staff.passcode } : {}),
+  ...(staff?.idToken ? { "x-google-id-token": staff.idToken } : {}),
+});
+
+/**
  * Ask the assistant and receive the answer as it is written.
  *
  * The server replies with newline-delimited JSON: many {"t":"delta"} lines,
@@ -183,11 +193,11 @@ function greeting() {
  * streaming starts (bad subject, rate limit, quota) come back as an ordinary
  * JSON body with an error status instead, so both shapes are handled.
  */
-async function streamFromAI(messages, subjectId, teacherPasscode, onDelta) {
+async function streamFromAI(messages, subjectId, staff, onDelta) {
   const res = await fetch("/api/chat", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ subjectId, messages, teacherPasscode }),
+    headers: { "Content-Type": "application/json", ...staffHeaders(staff) },
+    body: JSON.stringify({ subjectId, messages, teacherPasscode: staff?.passcode }),
   });
   if (!res.ok || !(res.headers.get("content-type") || "").includes("ndjson")) {
     const data = await res.json().catch(() => ({}));
@@ -221,10 +231,11 @@ async function streamFromAI(messages, subjectId, teacherPasscode, onDelta) {
  * Staff-only document upload.
  *
  * The file goes up as the raw request body with metadata in the query string,
- * so the server needs no multipart parser. The passcode rides in a header and
- * is re-verified server-side, this panel being on screen grants nothing.
+ * so the server needs no multipart parser. The staff credential rides in a
+ * header and is re-verified on every request, this panel being on screen
+ * grants nothing.
  */
-function TeacherUpload({ passcode }) {
+function TeacherUpload({ staff }) {
   const [subjectId, setSubjectId] = useState(SUBJECTS[0].id);
   const [scope, setScope]         = useState("shared");
   const [busy, setBusy]           = useState(false);
@@ -238,7 +249,7 @@ function TeacherUpload({ passcode }) {
     setDocsError(null);
     try {
       const res = await fetch(`/api/documents?subjectId=${encodeURIComponent(id)}`, {
-        headers: { "x-teacher-passcode": passcode },
+        headers: staffHeaders(staff),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `Could not load documents (${res.status})`);
@@ -256,7 +267,7 @@ function TeacherUpload({ passcode }) {
   const remove = async (doc) => {
     if (!window.confirm(`Remove "${doc.displayName}"? Students will stop getting answers from it straight away.`)) return;
     const qs = new URLSearchParams({ subjectId, scope: doc.scope, name: doc.name });
-    const res = await fetch(`/api/documents?${qs}`, { method: "DELETE", headers: { "x-teacher-passcode": passcode } });
+    const res = await fetch(`/api/documents?${qs}`, { method: "DELETE", headers: staffHeaders(staff) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) { setDocsError(data.error || `Delete failed (${res.status})`); return; }
     loadDocs();
@@ -271,7 +282,7 @@ function TeacherUpload({ passcode }) {
       const qs = new URLSearchParams({ subjectId, scope, filename: file.name });
       const res = await fetch(`/api/upload?${qs}`, {
         method: "POST",
-        headers: { "Content-Type": file.type || "application/octet-stream", "x-teacher-passcode": passcode },
+        headers: { "Content-Type": file.type || "application/octet-stream", ...staffHeaders(staff) },
         body: file,
       });
       const data = await res.json().catch(() => ({}));
@@ -491,9 +502,9 @@ export default function App() {
 
     try {
       // The server builds the prompt and picks the data. This sends only the
-      // transcript, the subject, and the passcode it was given.
+      // transcript, the subject, and whatever staff credential this session has.
       let written = "";
-      const reply = await streamFromAI(updated, subject.id, passcode, (delta) => {
+      const reply = await streamFromAI(updated, subject.id, { passcode, idToken: user?.idToken }, (delta) => {
         written += delta;
         setMessages([...updated, { from: "bot", text: written, streaming: true }]);
       });
@@ -965,7 +976,7 @@ export default function App() {
                   // rejection: on any other failure the per-request check in
                   // api/chat.js is still the real boundary.
                   const res = await fetch(`/api/documents?subjectId=${SUBJECTS[0].id}`, {
-                    headers: { "x-teacher-passcode": code },
+                    headers: staffHeaders({ passcode: code }),
                   }).catch(() => null);
                   setChecking(false);
                   if (res?.status === 403) {
@@ -1016,7 +1027,7 @@ export default function App() {
                 key={r}
                 className="role-pill"
                 aria-pressed={role === r}
-                onClick={() => {
+                onClick={async () => {
                   if (r === "student") {
                     // Don't leave staff answers on screen for the next person.
                     if (role === "teacher") goBack();
@@ -1024,6 +1035,19 @@ export default function App() {
                     return;
                   }
                   setWrong(false);
+                  // A teacher signed in with Google needs no passcode: ask the
+                  // server whether this identity is on its staff list, and only
+                  // fall back to the box when it is not. /api/documents is
+                  // staff-only and spends no model tokens, so it answers that
+                  // question for free.
+                  if (user?.idToken && !checking) {
+                    setChecking(true);
+                    const res = await fetch(`/api/documents?subjectId=${SUBJECTS[0].id}`, {
+                      headers: staffHeaders({ idToken: user.idToken }),
+                    }).catch(() => null);
+                    setChecking(false);
+                    if (res?.ok) { setRole("teacher"); setAskCode(false); return; }
+                  }
                   setAskCode(true);
                 }}
                 style={{
@@ -1099,7 +1123,7 @@ export default function App() {
             </div>
           )}
 
-          {role === "teacher" && <TeacherUpload passcode={passcode} />}
+          {role === "teacher" && <TeacherUpload staff={{ passcode, idToken: user?.idToken }} />}
           </>)}
         </div>
       </div>

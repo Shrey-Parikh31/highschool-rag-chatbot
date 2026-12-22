@@ -4,7 +4,8 @@
 
 import { buildSystemPrompt, isSubject } from "./_data.js";
 import { storesForRole } from "./_stores.js";
-import { readBody, verifyRole, json } from "./_http.js";
+import { readBody, json } from "./_http.js";
+import { verifyRole } from "./_auth.js";
 import { rateLimit } from "./_limit.js";
 
 // Flash-Lite answers first: ~2.5x cheaper per question than Flash today and
@@ -74,7 +75,7 @@ export default async function handler(req, res) {
   if (contents.length === 0) return json(res, 400, { error: "No usable messages." });
 
   // The access boundary. The client's claimed role is only a request.
-  const role = verifyRole(teacherPasscode);
+  const role = await verifyRole(req, teacherPasscode);
 
   // ...and it is enforced at RETRIEVAL: a student request carries only the
   // shared store, so staff documents are never searched and cannot enter the

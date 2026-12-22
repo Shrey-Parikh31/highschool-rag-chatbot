@@ -87,8 +87,25 @@ the browser only ever talks to `/api/chat`.
 ### How teacher access actually works
 
 Role is **not** decided by the client. The UI's Student/Teacher pill is a
-request; the server verifies `TEACHER_PASSCODE` on every call and serves the
-student scope if it doesn't match.
+request; `api/_auth.js` decides the answer on every call and serves the student
+scope unless the request proves staff access. There are two ways to prove it:
+
+| Credential | Header | Granted when |
+|---|---|---|
+| Google ID token | `x-google-id-token` | Google says the token is valid **and** was issued to this app, the email is verified, and it is listed in `STAFF_EMAILS` |
+| Shared passcode | `x-teacher-passcode` | It matches `TEACHER_PASSCODE` exactly |
+
+The token is the real mechanism: it names a person, and access is withdrawn by
+editing a list instead of by telling everybody a new passcode. The passcode
+stays because it is the only thing that works before a Google client id exists,
+and because a substitute teacher on a borrowed laptop still needs in.
+
+Unsetting either one closes that route rather than opening it. An empty
+`STAFF_EMAILS` admits nobody, and a missing `GOOGLE_CLIENT_ID` means no token
+can be pinned to this app, so none is accepted at all. `npm test` asserts both,
+along with the case that matters most: a perfectly valid Google token issued to
+a *different* application is refused, which is why the audience is compared
+rather than trusted.
 
 The boundary is enforced at **retrieval**, not in the prompt. A student's
 request searches only that subject's `--shared` store, so staff documents are
@@ -107,29 +124,35 @@ The student answer is not a refusal the model chose. It is the only answer
 available from the documents it was allowed to search. Run `npm test` to check
 that scopes never collide.
 
-The shared passcode is a demo-grade stand-in for real accounts. Swapping it for
-per-user auth means changing how `role` is derived in `api/chat.js`, the
-boundary itself does not move.
+Verification is delegated to Google's `tokeninfo` endpoint rather than checked
+locally against their JWKS: one round trip per cold token, cached for the life
+of the token, in exchange for no hand-rolled RS256 verification. Google ID
+tokens last an hour, after which staff access lapses back to student and the
+passcode box is offered again.
 
 ### Signing in is identity, not permission
 
 `src/auth.jsx` adds a sign-in page: Google, Microsoft, a demo email, or guest.
-It deliberately does **not** feed the access boundary. Who you are signed in as
-is kept in the browser and never sent to `/api/chat`, so no sign-in can widen
-what a request may read. Staff access is still the server-checked passcode
-described above, which is why there is no server-side session to forge.
+Signing in says who is at the keyboard. It does not say what they may read.
+
+A Google sign-in does now reach the server, because its token is how a teacher
+is recognised. A student's token travels the identical path and comes back a
+student: the token proves who you are, `STAFF_EMAILS` decides what that is
+worth. Microsoft, email and guest never reach the server at all. Email is a stub
+on purpose, so an address typed there is worth nothing anywhere.
 
 Google and Microsoft are real flows and need a public client id each. Without
-one the button says which variable is missing rather than failing on click.
+one, that button is left out of the page rather than offered and broken.
 
 | Provider | Variable | Where to create it |
 |---|---|---|
 | Google | `VITE_GOOGLE_CLIENT_ID` | <https://console.cloud.google.com/apis/credentials> > Create credentials > OAuth client ID > Web application. Add your site to **Authorised JavaScript origins**. |
 | Microsoft | `VITE_MS_CLIENT_ID` | <https://portal.azure.com> > App registrations > New registration > platform **Single-page application**, then tick **ID tokens**. |
 
-Email is a stub on purpose: a real email login needs a mail sender to post the
-link, which is a paid service this project does not have. It signs you in under
-the name in the address and says so on screen.
+Google needs its client id **twice**: `VITE_GOOGLE_CLIENT_ID` for the browser
+to start the flow, and `GOOGLE_CLIENT_ID` server-side as the audience a token
+must match. They are the same value; only the second is a security control, and
+the first is public by definition.
 
 ### Themes
 
@@ -159,9 +182,11 @@ production without running a second process.
 | `GEMINI_API_KEY` | yes | Server-side Gemini key. |
 | `GEMINI_MODEL` | no | Defaults to `gemini-flash-lite-latest` (cheapest; see cost section). |
 | `GEMINI_FALLBACK_MODEL` | no | Defaults to `gemini-flash-latest`. Used when the primary is busy, out of quota, or refuses the request. |
-| `TEACHER_PASSCODE` | no | Unlocks teacher mode. Unset means teacher mode is unreachable. |
-| `VITE_GOOGLE_CLIENT_ID` | no | Google sign-in. Public by design; the button appears only once this is set. |
-| `VITE_MS_CLIENT_ID` | no | Microsoft sign-in. Same. |
+| `TEACHER_PASSCODE` | no | Shared staff passcode. Unset closes that route. |
+| `STAFF_EMAILS` | no | Comma-separated emails granted staff access when they sign in with Google. Unset or empty admits nobody. |
+| `GOOGLE_CLIENT_ID` | no | Server-side. The audience a Google ID token must carry. Unset means no token is accepted. |
+| `VITE_GOOGLE_CLIENT_ID` | no | The same value, for the browser. Public by design; the button appears only once this is set. |
+| `VITE_MS_CLIENT_ID` | no | Microsoft sign-in. Identity only, never verified server-side. |
 
 ### On keeping models current
 

@@ -11,6 +11,9 @@
 //   node scripts/prompt-eval.mjs --remote <url> --only refuses-unknown
 //   node scripts/prompt-eval.mjs --remote <url> --max 6   stop after 6 calls
 //
+// For a protected preview deployment, pass the share cookie:
+//   PREVIEW_COOKIE="_vercel_jwt=..." node scripts/prompt-eval.mjs --remote <url>
+//
 // Every case is one billed model call, so --max defaults to the free tier's
 // daily allowance rather than the length of the case list. There is no LLM
 // judge: a judge is another billed call with its own failure modes, and every
@@ -51,7 +54,13 @@ const cases = JSON.parse(readFileSync(path.join(ROOT, "tests/prompt-cases.json")
 async function ask(c) {
   const res = await fetch(`${base}/api/chat`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      // A Vercel preview sits behind deployment protection, so testing a branch
+      // before it is merged needs the cookie that a share link sets. Production
+      // is public and ignores this.
+      ...(process.env.PREVIEW_COOKIE ? { Cookie: process.env.PREVIEW_COOKIE } : {}),
+    },
     body: JSON.stringify({
       subjectId: c.subject,
       messages: [{ from: "user", text: c.ask }],

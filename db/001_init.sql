@@ -13,7 +13,7 @@ create table if not exists users (
   email          text        not null,
   name           text        not null,
   -- OBSERVED, never consulted. What this account was last served as, so staff
-  -- accounts can be listed. Access is decided per request in api/_auth.js from
+  -- accounts can be listed. Access is decided per request in lib/auth.ts from
   -- STAFF_EMAILS, which stays the single authority; a role stored in a row the
   -- app also writes is a second source of truth waiting to disagree.
   last_seen_role text        not null default 'student'
